@@ -19,6 +19,11 @@
    - If you need to manage task items or step tracking, call the native `todowrite` tool directly (when enabled). V2 has no `task` or `todoread` tool; delegation uses `subagent`.
    - Do NOT assume interactive session runners or terminal tools (such as `tmux`) are globally required unless specified in the project's `./Testing Strategy.md`. Parse interactive runner protocols directly from `./Testing Strategy.md`.
 
+4. **Sequential Subagent Turn Boundaries & Foreground Test Timeouts (OpenCode V2):**
+   - In OpenCode V2, `subagent` is non-blocking: calling it returns only a `sessionID`, and the child's output arrives as a `<background-result kind="subagent">` message **only after you end your response turn**.
+   - When steps are sequential or dependent, invoke `subagent` **at most ONCE per turn**, then **end your turn immediately** without calling additional tools or marking the `todowrite` item `completed` until the final `<background-result kind="subagent">` arrives.
+   - Because OpenCode V2 emits `<background-result kind="subagent">` each time a child goes idle (including when a `shell` command exceeds the 120s default timeout and moves to the background), always pass an explicit foreground `timeout` on test/verification `shell` calls (e.g., `timeout: 600000` for targeted/primary suites, `timeout: 1200000` for full/E2E suites; never `background: true`), and verify the child actually completed all commands before advancing to the next step.
+
 ---
 
 ## FILE EDIT POLICY: Match Anchors & Edits
