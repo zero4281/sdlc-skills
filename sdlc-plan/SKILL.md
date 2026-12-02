@@ -10,18 +10,20 @@ description: Use this skill to perform a gap analysis between Requirements.md, t
 ⚠️ **STRICT AGENT BOUNDARY & ORCHESTRATION RULES:**
 - You are acting SOLELY as an **orchestrator**. You must NOT perform direct work (file edits, code analysis, or terminal execution) in the main interface.
 - All technical inspection, file updates, and shell executions MUST be delegated via the `subagent` tool.
-- Call `subagent` with `agent` (`general`, or `explore` for read-only analysis), a short `description`, and a complete, self-contained `prompt`. Subagents start with fresh context, so restate every path, selection, and constraint.
-- Make one `subagent` call at a time and wait for its returned summary before continuing.
+- Call `subagent` with `agent` (`general`, or `explore` for read-only analysis), a short `description`, and a complete, self-contained `prompt`. Subagents start with fresh context, so restate every path, selection, prior finding, and constraint.
+- **HOW `subagent` WORKS IN OPENCODE V2 (NON-BLOCKING):** Calling `subagent` does **not** wait for the child to finish—it returns immediately with only a `sessionID`. The child's actual output arrives **only after you end your response turn**, delivered as a `<background-result kind="subagent">` message in a later turn.
+- **HARD ONE-`subagent`-PER-TURN RULE (OVERRIDES PARALLEL TOOL CALLING):** Invoke `subagent` **at most ONCE per assistant turn**. Immediately after calling `subagent`, **STOP and END YOUR RESPONSE TURN** (output at most a brief one-line status note and make zero additional tool calls). Do **NOT** call another `subagent`, advance to Phase 2, or mark the item `completed` until the `<background-result kind="subagent">` message arrives.
+- **PREMATURE-IDLE GUARD:** Every subagent prompt MUST require ending its final report with `STATUS: COMPLETE`. When `<background-result kind="subagent">` arrives, verify that the complete deliverable and `STATUS: COMPLETE` are present before advancing; if work is still running in the background, end your turn again and wait for the follow-up `<background-result kind="subagent">`.
 - V2 subagents cannot launch their own subagents (`experimental.subagent_depth` defaults to 1). All delegation happens from this orchestrator; a subagent that hits a blocker returns and you decide the next step.
-- `todowrite` is progress tracking only (requires `experimental.todo: true`). Use it to record phases and completion state; it does not dispatch work.
+- **`todowrite` TURN DISCIPLINE:** `todowrite` is progress tracking only (requires `experimental.todo: true`); it does not dispatch work. Keep at most **one** item `in_progress` at any time. Never mark an item `completed` in the same turn `subagent` is called; mark it `completed` only in the next turn *after* its verified final `<background-result kind="subagent">` arrives.
 
-**EXECUTION POLICY:** Perform steps strictly in sequence. Do not spawn concurrent agents or proceed to final file generation until the analysis phase is verified.
+**EXECUTION POLICY:** Perform steps strictly in sequence across separate turns. Dispatch Phase 1, end your turn immediately, and do not dispatch Phase 2 until Phase 1's `<background-result kind="subagent">` has returned with `STATUS: COMPLETE`.
 
 ---
 
 ## Phase 1 — Revision & Gap Analysis
 
-Record the analysis step with `todowrite`, then call the `subagent` tool with `agent: explore` (read-only analysis) and the following prompt.
+Record the analysis step as `in_progress` with `todowrite`, call the `subagent` tool with `agent: explore` (read-only analysis) and the following prompt, and **immediately end your turn**.
 
 > Read `./Requirements.md` as the authoritative functional baseline, and read `./Testing Strategy.md` to understand the project's designated test directories, testing layers, canonical workflow tests, and test consolidation/anti-redundancy rules.
 > 
@@ -44,16 +46,21 @@ Record the analysis step with `todowrite`, then call the `subagent` tool with `a
 > 2. List of remaining/new work strictly required for target version.
 > 3. Workflow-aligned testing and consolidation tasks for Section 3 of `Plan.md`.
 > 4. Explicit notes on any multi-revision jump context.
+> 
+> Conclude your summary with `STATUS: COMPLETE`.
 
-**WAIT:** Do not proceed until the analysis step is marked complete and verified.
+**WAIT (END TURN):** End your response immediately after calling `subagent`. Do NOT proceed to Phase 2 until Phase 1's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE` and the full analysis summary.
 
 ---
 
 ## Phase 2 — Generate/Replace Plan Artifact
 
-Based on the verified findings from Phase 1, record the Plan generation step with `todowrite`, then call the `subagent` tool with `agent: general` and the following prompt.
+Once Phase 1's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`, mark Phase 1 `completed` and Phase 2 `in_progress` in `todowrite`. Call the `subagent` tool with `agent: general`, **embedding the verified Phase 1 findings directly into the prompt** (subagents start with fresh context), and **immediately end your turn**.
 
-> Create `./Plan.md` if it does not exist. If it exists, completely overwrite and replace its contents.
+> Verified Phase 1 Revision & Gap Analysis Findings:
+> "[Insert Full Phase 1 Summary Here]"
+> 
+> Only modify `./Plan.md` (do not modify source, config, or test files). Create `./Plan.md` if it does not exist. If it exists, completely overwrite and replace its contents.
 > 
 > ⚠️ **PRUNING & REPLACEMENT RULE:** The file generation step prunes completed and obsolete items by completely replacing `Plan.md` with a fresh build containing ONLY active, outstanding tasks and current state assessments. Do NOT carry forward resolved tasks or historical drift notes.
 > 
@@ -71,4 +78,6 @@ Based on the verified findings from Phase 1, record the Plan generation step wit
 > - **Section 6: Dependencies**
 > - **Section 7: Non-Functional Requirements**
 > 
-> **WAIT:** Do not consider this skill execution complete until `./Plan.md` has been successfully written and verified.
+> Confirm `./Plan.md` has been written and verified, and conclude with `STATUS: COMPLETE`.
+
+**WAIT (END TURN):** End your response immediately after calling `subagent`. Only after Phase 2's `<background-result kind="subagent">` returns `STATUS: COMPLETE` confirming `./Plan.md` has been written should you mark Phase 2 `completed` in `todowrite` and report completion to the user.
