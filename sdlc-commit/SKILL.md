@@ -25,7 +25,7 @@ description: Use this skill to verify test health, manage git branching conventi
 - Never push directly to the repository's default branch.
 - Never use force-push options.
 - Never use alternative Git syntax to bypass OpenCode permission restrictions.
-- If a push is denied or unexpectedly requires approval, stop and report the issue. Do not retry using a different command format.
+- If a push requires approval, surface the request to the user and wait for their decision. If denied, stop and report the issue. Do not retry using a different command format.
 - OpenCode permissions are an additional safeguard, not a replacement for the branch validation required by this skill.
 
 ---
@@ -183,34 +183,33 @@ Call the `subagent` tool with `agent: general`, passing the confirmed active bra
 >
 > Push using the explicit command:
 >
-> `git push origin <active-branch>`
+> `git push -u origin <active-branch>`
 >
 > Replace `<active-branch>` with the exact, previously validated branch name.
 >
 > Examples:
 >
-> - `git push origin feature/v1.0.7-user-confirmation-flows`
-> - `git push origin bugfix/v1.0.7-fix-install-titles`
+> - `git push -u origin feature/v1.0.7-user-confirmation-flows`
+> - `git push -u origin bugfix/v1.0.7-fix-install-titles`
 >
 > **PUSH RESTRICTIONS:**
 >
 > - Do not use a plain `git push`.
-> - Do not use `git push -u` or `git push --set-upstream` as the default command.
 > - Do not push to `main`, `develop`, or `<default-branch>`.
 > - Do not use `--force`, `--force-with-lease`, `-f`, or any other force-push mechanism.
 > - Do not use alternative refspecs, aliases, or command arrangements to bypass permission restrictions.
 > - Do not retry with a different push syntax if OpenCode denies the operation.
 >
-> The explicit command is required because the OpenCode permission configuration automatically allows:
+> The OpenCode permission configuration automatically allows:
 >
 > - `git push origin feature/*`
 > - `git push origin bugfix/*`
 >
-> Other push commands may require approval.
+> The required command includes `-u` to set upstream tracking and may require approval.
 >
 > **PERMISSION HANDLING:**
 >
-> If OpenCode unexpectedly requests approval, surface the request to the user and wait for their decision.
+> If OpenCode requests approval, surface the request to the user and wait for their decision.
 >
 > Do not automatically retry, modify permissions, or use a different command to avoid the approval prompt.
 >
