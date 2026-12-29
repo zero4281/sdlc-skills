@@ -1,239 +1,82 @@
 ---
 name: sdlc-commit
-description: Use this skill to verify test health, manage git branching conventions, and commit code changes safely.
+description: verify project-defined pre-commit tests, safely select a feature or bugfix branch, stage relevant changes, commit, and publish the validated branch. Use when asked to commit and push completed project work.
 ---
 
 # Skill Instructions
 
-**Constraint:** Do not bypass failing tests. Use the `todowrite` tool (requires `experimental.todo: true`) to manage commit lifecycle tracking.
+**Purpose:** Commit and publish verified changes without bypassing tests, protected branches, user changes, or OpenCode permissions. Preserve the existing three-phase lifecycle: (1) pre-commit testing, (2) branch management, (3) stage, commit, and push.
 
-⚠️ **STRICT AGENT BOUNDARY & ORCHESTRATION RULES:**
-- You are acting SOLELY as an **orchestrator**. You must NOT perform direct work (file edits, code analysis, or terminal execution) in the main interface.
-- All technical inspection, file updates, and shell executions MUST be delegated via the `subagent` tool.
-- Call `subagent` with `agent` (`general`, or `explore` for read-only analysis), a short `description`, and a complete, self-contained `prompt`. Subagents start with fresh context, so restate every path, selection, prior finding, and constraint.
-- **HOW `subagent` WORKS IN OPENCODE V2 (NON-BLOCKING):** Calling `subagent` does **not** wait for the child to finish. It returns immediately with only a `sessionID`. The child's actual output arrives **only after you end your response turn**, delivered as a `<background-result kind="subagent">` message in a later turn.
-- **HARD ONE-`subagent`-PER-TURN RULE (OVERRIDES PARALLEL TOOL CALLING):** Invoke `subagent` **at most ONCE per assistant turn**. Immediately after calling `subagent`, **STOP and END YOUR RESPONSE TURN** (output at most a brief one-line status note and make zero additional tool calls). Do **NOT** call another `subagent`, advance to branch creation/staging, or mark the item `completed` until the `<background-result kind="subagent">` message arrives.
-- **PREMATURE-IDLE / BACKGROUND-SHELL GUARD:** OpenCode V2 sends `<background-result kind="subagent">` *each time* a child session goes idle, including if a long `shell` command exceeded the 120s default timeout and moved to the background while still running. Every subagent prompt MUST require ending its final report with an explicit `STATUS:` line. When `<background-result kind="subagent">` arrives, inspect it: while a command is confirmed still running, **do NOT advance or spawn another `subagent`**. End your turn and wait for that command's completion result. If the child has finished all commands but its final deliverable or `STATUS:` line is missing, treat the result as `STATUS: FAILED` and use the applicable recovery path rather than waiting for another command-completion result. If outstanding work cannot be determined, halt and report that uncertainty instead of advancing or assuming a follow-up will arrive.
-- **SUBAGENT DELEGATION:** All delegation for this skill must originate from the orchestrator, regardless of the configured `experimental.subagent_depth`. Subagents must not spawn additional subagents while executing this skill. If a subagent encounters a blocker, it must return the blocker to the orchestrator for resolution.
-- **`todowrite` TURN DISCIPLINE:** `todowrite` is progress tracking only (requires `experimental.todo: true`); it does not dispatch work. Keep at most **one** item `in_progress` at any time. Never mark the newly dispatched item `completed` in its dispatch turn; mark it `completed` only after its verified final `<background-result kind="subagent">` arrives. You may complete a verified predecessor before dispatching the next item in the same result-handling turn.
+## Shared orchestration and safety contract
 
-**EXECUTION POLICY:** Perform lifecycle steps strictly in sequence across separate turns, with one `subagent` call per turn. If a preceding phase fails (e.g., test regressions or dirty validation issues), halt the pipeline immediately. Do not execute any subsequent git mutations or pushes.
+- **Orchestrator boundary:** The primary agent coordinates only. Delegate repository inspection, test execution, and Git operations through `subagent` (`explore` for read-only investigation; `general` for authorized execution). Use `todowrite` for tracking, never for dispatch. If `todowrite` is unavailable, track progress in the conversation. Keep at most one dependent top-level phase in progress.
+- **Subagent results:** Provide each child a self-contained prompt with resolved paths, prior findings, permitted actions, restrictions, and expected outputs. Require `STATUS: COMPLETE`, `STATUS: BLOCKED`, or `STATUS: FAILED` with command outcomes, evidence, current branch, files affected, and remaining issues. Do not advance on a dispatch acknowledgement, idle event, incomplete output, or running command. Follow the actual OpenCode 2.7.0 completion mechanism rather than hardcoding session-ID or turn-boundary assumptions.
+- **Optional nested delegation:** A `general` subagent may delegate bounded read-only investigation to `explore` if useful and permitted by the configured depth (target 2). Do not nest Git mutations or parallelize dependent phases. The parent remains responsible for verifying all child results and enforcing restrictions.
+- **Documentation resolution:** Read applicable `AGENTS.md` instructions first for document paths, branching conventions, protected branches, and approval rules. Otherwise look for `Testing Strategy.md` and `Plan.md` using conventional names, then inspect equivalent documents. Validate that each selected file serves the intended purpose. If a required command, branch convention, or authority is missing or contradictory, return `STATUS: BLOCKED` rather than inventing it. Use project-defined test commands, environments, and timeouts; never hardcode a framework.
+- **Permissions:** The skill's checks supplement, not replace, OpenCode permission enforcement and server-side Git hosting protections. Never change permissions, rewrite commands, use aliases, or switch refspecs to evade a denial. If approval is requested, wait for the user's decision. Do not silently retry a denied action.
+- **Failure discipline:** If a prerequisite fails, stop before subsequent Git mutations. Diagnose outputs before any retry; do not repeat the identical failed command blindly. For repairable failures, allow at most three unsuccessful targeted correction attempts per work item across subagents, then stop and ask for explicit authorization. Never repair failing application tests by weakening tests or altering unrelated source code within this commit skill.
+- **No direct protected publication:** Never push to `main`, `develop`, the resolved default branch, or any additional project-protected branch. Never use force push, `--force-with-lease`, `-f`, mirror, deletion, or alternative refspec syntax to circumvent the restriction. Only ordinary `feature/*` and `bugfix/*` branches qualify for automatic publication; all other destinations require approval and may still be prohibited by project policy.
 
-**GIT PUSH POLICY:**
-- Only branches beginning with `feature/` or `bugfix/` are eligible for automatic pushing.
-- Always specify the remote and exact branch name when pushing.
-- Never push directly to the repository's default branch.
-- Never use force-push options.
-- Never use alternative Git syntax to bypass OpenCode permission restrictions.
-- If a push requires approval, surface the request to the user and wait for their decision. If denied, stop and report the issue. Do not retry using a different command format.
-- OpenCode permissions are an additional safeguard, not a replacement for the branch validation required by this skill.
+## Phase 1: Pre-commit verification
 
----
+1. Record the verification phase as `in_progress`. Delegate to `general` and await its verified result.
+2. Resolve the project's testing strategy and extract the **primary pre-commit test suite command** and required environment/safety gates. Do not substitute a release-only, exhaustive, or full-regression suite unless explicitly required by the project strategy.
+3. Run the designated command with an appropriate finite timeout (OpenCode 2.7.0 defaults Code Mode shell calls to ten minutes; use a documented longer timeout if necessary). Wait for full output and exit status; do not treat a background job as passed.
+4. Return the exact command, exit status, and concise pass/fail summary. If tests fail, return `STATUS: FAILED` and abort before branch creation, staging, committing, or pushing. If the testing strategy is missing or ambiguous, return `STATUS: BLOCKED`.
+5. Advance only when required pre-commit verification is confirmed passing.
 
-## Phase 1 — Pre-Commit Testing Verification
+## Phase 2: Branch management and validation
 
-Before attempting any version control actions, record the test verification step as `in_progress` with `todowrite`, call the `subagent` tool with `agent: general`, and **immediately end your turn**.
+1. Mark Phase 1 complete and Phase 2 in progress. Delegate branch assessment and any authorized branch creation to `general`; await its verified result.
+2. Determine the repository's default branch without assuming `main`:
+   - Prefer `git symbolic-ref --short refs/remotes/origin/HEAD`, removing `origin/`.
+   - If unavailable, try `git ls-remote --symref origin HEAD` and parse `ref: refs/heads/<name>`; tolerate network failure.
+   - If still unavailable, use `main` only as an explicitly disclosed fallback. Regardless of discovery, always protect both `main` and `develop`.
+3. Determine the current branch using `git branch --show-current`. A detached HEAD is a blocker; do not create a commit in that state.
+4. Read project branch conventions from `AGENTS.md` if present. When none are defined, use the existing fallback `feature/<version>-<short-description>` or `bugfix/<version>-<short-description>`; derive the version from the resolved plan only if available. If no version is available, use a descriptive suffix without inventing a version.
+5. If currently on the default or another protected branch, **create and switch to a permitted feature/bugfix branch before committing**. Inspect staged and unstaged changes to the resolved bug tracker: choose `bugfix/` when a bug was marked resolved; otherwise use `feature/`, unless the project explicitly specifies a different classification. Preserve all existing worktree changes. If branch creation would violate a project convention or needs approval, stop for clarification.
+6. If already on a permitted `feature/*` or `bugfix/*` branch, keep it. Do not automatically rename an existing invalid branch.
+7. Validate the final branch: nonempty suffix; not detached; not `main`, `develop`, resolved default, or another protected branch; consistent with project conventions. Return the branch, default branch, whether it was newly created, and `STATUS: COMPLETE`. Otherwise return `BLOCKED` or `FAILED` and do not advance.
 
-> Read `./Testing Strategy.md` to extract the primary test suite execution command the document designates.
->
-> Execute exactly that command via `shell` in the foreground: NEVER set `background: true`, and pass `timeout: 600000` (10 minutes, or higher if `./Testing Strategy.md` specifies a longer runtime) so OpenCode V2 does not auto-background the test run at the 2-minute default.
->
-> Do not substitute a longer or stricter suite for it. If the document also defines release-only, exhaustive, or full-regression commands, they are out of scope for this step; do not run them.
->
-> Wait for the complete test runner output and exit code before responding.
->
-> **CRITICAL:** If all tests pass cleanly, return the test summary ending with `STATUS: COMPLETE — ALL TESTS PASSED`. If any tests fail, report the failures immediately and end with `STATUS: FAILED — ABORT` (do not perform any git actions).
+## Phase 3: Stage, commit, and push
 
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Do NOT proceed to Phase 2 until Phase 1's `<background-result kind="subagent">` arrives and explicitly contains `STATUS: COMPLETE — ALL TESTS PASSED`. If it returns `STATUS: FAILED — ABORT`, halt the skill immediately and report the failing tests to the user.
+Delegate to `general` with the exact Phase 2 branch and default-branch findings. Require the following ordered actions and a verified final report.
 
----
+### 3.1 Revalidate state and scope
 
-## Phase 2 — Branch Management Analysis
+1. Run `git branch --show-current` again and verify it matches the Phase 2 branch and remains permitted.
+2. Inspect `git status`, staged/unstaged diffs, and `git ls-files --others --exclude-standard`.
+3. Select only task-related changes. Do not stage unrelated files, generated artifacts, secrets, credentials, or environment files. Respect pre-existing staged changes: do not silently include, unstage, or overwrite unrelated user work. Return `STATUS: BLOCKED` if the intended scope cannot be distinguished safely.
+4. Stage explicit selected paths rather than indiscriminately staging the entire repository. Review the resulting staged diff and verify that it contains only authorized changes.
 
-Once Phase 1's `<background-result kind="subagent">` confirms `STATUS: COMPLETE — ALL TESTS PASSED`, mark Phase 1 `completed` and Phase 2 `in_progress` in `todowrite`. Call the `subagent` tool with `agent: general` and **immediately end your turn**.
+### 3.2 Commit
 
-> Read the current version number from `./Plan.md`.
->
-> Inspect the current local repository git state.
->
-> ### 1. Resolve the default branch
->
-> Resolve the repository's default branch name with Git. Never assume it is `main`:
->
-> - Prefer `git symbolic-ref --short refs/remotes/origin/HEAD` and strip the leading `origin/`.
-> - If unset, use `git ls-remote --symref origin HEAD` and parse the `ref: refs/heads/<name>` line. This requires network access, so tolerate failure.
-> - If Git cannot resolve it (no remote configured, detached state, offline, etc.), fall back to `main` and state explicitly in your summary that the fallback was used.
-> - Record the resolved name as `<default-branch>` and use it in the steps below.
->
-> ### 2. Identify the active branch
->
-> Identify the current active branch using `git branch --show-current`.
->
-> If the repository is in a detached HEAD state, return `STATUS: FAILED — ABORT`.
->
-> ### 3. Create a branch when necessary
->
-> If the current branch is the default branch (`<default-branch>`):
->
-> - Execute `git diff HEAD -- Bugs.md` (or check uncommitted/staged diffs for `Bugs.md`).
-> - Determine the branch type prefix:
->   - Select `bugfix/` if `Bugs.md` has been modified and any bug entry was marked as completed (e.g., status updated to `RESOLVED`).
->   - Otherwise, select `feature/`.
-> - Construct a new branch using the exact format:
->   `[feature/bugfix]/[Extracted-Version]-[short-description]`
->
-> Examples:
->
-> - `bugfix/v1.0.7-fix-install-titles`
-> - `feature/v1.0.7-user-confirmation-flows`
->
-> Create and switch to this new branch.
->
-> If the repository is already checked out to a non-default branch, continue using that active branch without creating a new one, subject to the validation below.
->
-> ### 4. Validate the branch
->
-> Before reporting success:
->
-> - Confirm the active branch is not `<default-branch>`.
-> - Confirm the active branch begins with exactly `feature/` or `bugfix/`.
-> - Confirm the branch name contains a nonempty suffix after the prefix.
-> - Confirm the repository is not in a detached HEAD state.
->
-> If any validation fails, do not proceed to staging, committing, or pushing.
->
-> Do not automatically rename an existing branch that fails validation. Report the issue to the orchestrator and return `STATUS: FAILED — ABORT`.
->
-> ### 5. Return the result
->
-> Return:
->
-> - The resolved `<default-branch>`.
-> - The confirmed active branch name.
-> - Whether the branch was newly created or already existed.
-> - Confirmation that the branch passed the `feature/` or `bugfix/` validation.
->
-> Conclude with `STATUS: COMPLETE` only when all required checks pass.
+1. Derive a commit message from the actual staged changes. The subject must be at most **72 characters** and suitable for a pull-request title. Add a short body only if useful.
+2. Create the local commit only after Phase 1 passed and the staged diff was reviewed.
+3. If staging or committing fails, stop. Report the exact error and do not push.
+4. Capture the commit hash and message. A successful local commit must be reported separately from remote publication.
 
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Do NOT proceed to Phase 3 until Phase 2's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`, the confirmed active branch name, and `<default-branch>`.
+### 3.3 Validate publication destination
 
-If Phase 2 returns `STATUS: FAILED — ABORT`, halt the skill and report the reason to the user.
+1. Recheck the current branch immediately before publication.
+2. Verify `origin` is the intended remote and the destination is **exactly the same named branch** under `refs/heads/feature/*` or `refs/heads/bugfix/*`. Reject refspecs with `:`, leading `+`, wildcard mappings, tags, mirror, deletion, or force options. Check project-specific protected branches too.
+3. Inspect configured push behavior (including `remote.origin.push` and `remote.pushDefault` when relevant). Do not rely on implicit refspecs or `push.default` for publication.
+4. Push with the explicit, validated command `git push -u origin <validated-branch>`. Never use plain `git push`, a different destination, or an alternative command form to bypass permission restrictions.
+5. If OpenCode asks for approval, wait. If denied, stop. If the push fails, report the failure without retrying via alternate syntax. If approved and successful, capture the destination and push result.
 
----
+### 3.4 Final report
 
-## Phase 3 — Stage, Document, Commit, and Push
+Return:
+- Validated branch and resolved default branch (including fallback, if used).
+- Verification command and result.
+- Files committed, commit subject, and commit hash.
+- Exact remote destination and push result.
+- Push URL if reliably available; do not invent one.
+- `STATUS: COMPLETE` only when both commit and push succeed.
+- `STATUS: FAILED` or `STATUS: BLOCKED` with diagnostics if publication did not complete, explicitly stating whether the local commit succeeded.
 
-Once Phase 2's `<background-result kind="subagent">` confirms `STATUS: COMPLETE`, mark Phase 2 `completed` and Phase 3 `in_progress` in `todowrite`.
+**Final gate:** Mark Phase 3 complete only after the final report verifies successful publication. Otherwise leave the phase incomplete and report the partial outcome. Do not perform additional Git mutations without a new authorized step.
 
-Call the `subagent` tool with `agent: general`, passing the confirmed active branch name and `<default-branch>`, and **immediately end your turn**.
+## Example
 
-> Confirmed Active Branch: `[Insert Active Branch Name]`
->
-> Resolved Default Branch: `[Insert Default Branch Name]`
->
-> ### 1. Verify repository state
->
-> Execute `git branch --show-current`.
->
-> Confirm:
->
-> - The current branch matches the confirmed active branch from Phase 2.
-> - The current branch is not `<default-branch>`.
-> - The current branch begins with `feature/` or `bugfix/`.
-> - The branch has a nonempty suffix after its prefix.
->
-> If any condition fails, stop immediately and return `STATUS: FAILED — ABORT`.
->
-> Check `git status`.
->
-> Scan for untracked artifacts using:
->
-> `git ls-files --others --exclude-standard`
->
-> Review the changes and ensure all relevant files are captured.
->
-> Do not stage unrelated files, generated artifacts, secrets, or credentials.
->
-> ### 2. Generate the commit message
->
-> Ingest the modifications made to the codebase and generate an appropriate Git commit message.
->
-> **COMMIT MESSAGE CONSTRAINT:**
->
-> - The commit subject must be concise, with a maximum of 72 characters.
-> - The subject should be suitable for use as a Pull Request title.
-> - Optionally include a brief body below a blank line when additional context is necessary.
-> - Avoid long lists or multi-paragraph commit messages.
->
-> ### 3. Stage and commit
->
-> Stage the relevant files and execute the Git commit.
->
-> If staging or committing fails, stop immediately and return `STATUS: FAILED — ABORT`.
->
-> Do not attempt a push until the commit succeeds.
->
-> ### 4. Push the confirmed branch
->
-> Immediately before pushing, execute `git branch --show-current` again.
->
-> Verify that the active branch still matches the branch confirmed in Phase 2.
->
-> Verify that the branch still begins with `feature/` or `bugfix/` and is not `<default-branch>`.
->
-> Push using the explicit command:
->
-> `git push -u origin <active-branch>`
->
-> Replace `<active-branch>` with the exact, previously validated branch name.
->
-> Examples:
->
-> - `git push -u origin feature/v1.0.7-user-confirmation-flows`
-> - `git push -u origin bugfix/v1.0.7-fix-install-titles`
->
-> **PUSH RESTRICTIONS:**
->
-> - Do not use a plain `git push`.
-> - Do not push to `main`, `develop`, or `<default-branch>`.
-> - Do not use `--force`, `--force-with-lease`, `-f`, or any other force-push mechanism.
-> - Do not use alternative refspecs, aliases, or command arrangements to bypass permission restrictions.
-> - Do not retry with a different push syntax if OpenCode denies the operation.
->
-> The OpenCode permission configuration automatically allows:
->
-> - `git push origin feature/*`
-> - `git push origin bugfix/*`
->
-> The required command includes `-u` to set upstream tracking and may require approval.
->
-> **PERMISSION HANDLING:**
->
-> If OpenCode requests approval, surface the request to the user and wait for their decision.
->
-> Do not automatically retry, modify permissions, or use a different command to avoid the approval prompt.
->
-> If approval is denied, stop and return `STATUS: FAILED — ABORT`.
->
-> If the push fails for any reason, report the actual failure. Do not claim the branch was pushed successfully.
->
-> ### 5. Return the final result
->
-> Return:
->
-> - The confirmed branch name.
-> - The commit message.
-> - The commit hash.
-> - The push destination.
-> - The push result.
-> - The targeted push URL, if available.
->
-> Conclude with `STATUS: COMPLETE` only after the push succeeds.
->
-> If the commit succeeded but the push failed, explicitly distinguish the successful local commit from the failed push and return `STATUS: FAILED — ABORT`.
-
-**WAIT (END TURN):** End your response immediately after calling `subagent`.
-
-Only after Phase 3's `<background-result kind="subagent">` returns `STATUS: COMPLETE` should you mark Phase 3 `completed` in `todowrite` and report the commit and push details to the user.
-
-If Phase 3 fails, leave it incomplete and report the failure without attempting further Git operations.
+For a repository on `main` with a resolved bug and version `v1.0.7`, after the documented primary tests pass, create `bugfix/v1.0.7-fix-install-titles`, stage only the relevant files, commit, and push that exact branch to `origin`. A push to `main` or `develop`, including via a feature-to-main refspec, must be rejected.

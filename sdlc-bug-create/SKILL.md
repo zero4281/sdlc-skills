@@ -1,78 +1,70 @@
 ---
 name: sdlc-bug-create
-description: Use this skill to triage, analyze, reproduce via manual terminal verification, and document new issues in the Bugs.md file.
+description: triage and investigate a reported software defect, check for duplicates, document reproduction evidence, obtain user approval, and record the approved bug in the project tracker. Use when asked to create or log a bug report.
 ---
 
 # Skill Instructions
 
-**Constraint:** Do not modify any source code files, test files, or configuration files. This is a documentation-only workflow. Only modify `./Bugs.md`. Use the `todowrite` tool (requires `experimental.todo: true`) to manage this triage iteration.
+**Purpose:** Create an accurate, approved bug-tracker entry without modifying application code. Preserve the four-phase lifecycle: (1) intake, (2) investigation and draft, (3) user approval, (4) tracker finalization.
 
-⚠️ **STRICT AGENT BOUNDARY & ORCHESTRATION RULES:**
-- You are acting SOLELY as an **orchestrator**. You must NOT perform direct work (file edits, code analysis, or terminal execution) in the main interface.
-- All technical inspection, file updates, and shell executions MUST be delegated via the `subagent` tool.
-- Call `subagent` with `agent` (`general`, or `explore` for read-only analysis), a short `description`, and a complete, self-contained `prompt`. Subagents start with fresh context, so restate every path, selection, prior finding, and constraint.
-- **HOW `subagent` WORKS IN OPENCODE V2 (NON-BLOCKING):** Calling `subagent` does **not** wait for the child to finish—it returns immediately with only a `sessionID`. The child's actual output arrives **only after you end your response turn**, delivered as a `<background-result kind="subagent">` message in a later turn.
-- **HARD ONE-`subagent`-PER-TURN RULE (OVERRIDES PARALLEL TOOL CALLING):** Invoke `subagent` **at most ONCE per assistant turn**. Immediately after calling `subagent`, **STOP and END YOUR RESPONSE TURN** (output at most a brief one-line status note and make zero additional tool calls). Do **NOT** call another `subagent`, invoke `question` for the next phase, or mark the item `completed` until the `<background-result kind="subagent">` message arrives.
-- **PREMATURE-IDLE / BACKGROUND-SHELL GUARD:** OpenCode V2 sends `<background-result kind="subagent">` *each time* a child session goes idle—including if a long `shell` command exceeded the 120s default timeout and moved to the background while still running. Every subagent prompt MUST require ending its final report with `STATUS: COMPLETE`. When `<background-result kind="subagent">` arrives, inspect it: while a command is confirmed still running, **do NOT advance**—end your turn and wait for that command's completion result. If the child has finished all commands but its final deliverable or `STATUS: COMPLETE` marker is missing, treat the result as `STATUS: FAILED` and use the applicable recovery path rather than waiting for another command-completion result. If outstanding work cannot be determined, halt and report that uncertainty instead of advancing or assuming a follow-up will arrive.
-- V2 subagents cannot launch their own subagents (`experimental.subagent_depth` defaults to 1). All delegation happens from this orchestrator; a subagent that hits a blocker returns and you decide the next step.
-- **`todowrite` TURN DISCIPLINE:** `todowrite` is progress tracking only (requires `experimental.todo: true`); it does not dispatch work. Keep at most **one** item `in_progress` at any time. Never mark the newly dispatched item `completed` in its dispatch turn; mark it `completed` only after its verified final `<background-result kind="subagent">` arrives. You may complete a verified predecessor before dispatching the next item in the same result-handling turn.
+## Shared orchestration and safety contract
 
-**EXECUTION POLICY:** Perform steps strictly in sequence across separate turns. Never spawn concurrent subagents. Pause and wait for explicit user approval via the `question` tool before finalizing and appending any bug entry to the filesystem.
+- **Orchestrator only:** The primary agent coordinates intake, delegation, progress, and approval. It does not directly inspect code, edit files, or execute shell commands. Delegate investigation to `explore` when read-only; use `general` when project-defined reproduction requires execution or when updating the tracker. `todowrite` tracks phases, not delegation. If unavailable, maintain a conversational checklist. Keep at most one dependent top-level phase `in_progress`.
+- **Subagent context and completion:** Each delegated prompt must include the reported issue, resolved paths, prior findings, constraints, evidence requirements, and exact deliverable. Require `STATUS: COMPLETE`, `STATUS: BLOCKED`, or `STATUS: FAILED`, plus observations, commands/results, files examined/changed, uncertainty, and next action. Wait for the final verified result and any finite background work before advancing. Do not rely on obsolete session-ID, idle-notification, or turn-boundary assumptions; use the actual OpenCode 2.7.0 completion mechanism.
+- **Optional nested delegation:** A `general` subagent may delegate a bounded read-only investigation to `explore` when useful and permitted by the configured depth (target 2). The parent owns the final evidence and report. Do not parallelize dependent phases or repeat work without a reason.
+- **Documentation discovery:** Read applicable `AGENTS.md` instructions for mapped project documents and safety conventions first. Otherwise resolve `Requirements.md`, `Plan.md`, `Testing Strategy.md`, and `Bugs.md` by conventional filenames, then inspect equivalent documents. Validate the selected documents' purposes. If necessary requirements, testing instructions, or tracker location are ambiguous, return `BLOCKED` and ask rather than inventing them. Requirements define expected behavior; the testing strategy defines applicable reproduction methods, commands, isolation, and cleanup.
+- **Modification boundary:** This is a documentation-only workflow. Never change application source, tests, configuration, requirements, or plans. Only the resolved bug tracker may be modified, **after explicit user approval of the exact proposed entry**. Temporary reproduction artifacts may be created only in project-authorized scratch locations and must not be committed. Respect existing tracker content and unrelated user changes.
+- **Verification and safety:** Reproduce using the method defined by the project's testing strategy where practical. Manual terminal interaction is not universally required. Do not run unsafe or destructive reproduction without documented isolation and required approval. Follow special-case gates, sandbox synchronization, scratch capture, and process cleanup. Use finite, project-appropriate timeouts; do not treat a running process as completed. If a correctable investigation or tracker-write failure occurs, diagnose it and allow at most three unsuccessful targeted repair attempts for that work item across subagents; stop earlier when blocked, and request authorization for further attempts.
+- **Evidence discipline:** Clearly distinguish observed facts, user-reported behavior, suspected causes, and unverified assumptions. Do not claim reproduction when it was not demonstrated. Never silently convert a possible duplicate into a new issue.
 
----
+## Phase 1: Information gathering and intake
 
-## Phase 1 — Information Gathering & Intake
+1. Record intake in progress and use the `question` tool, or equivalent user-facing question mechanism, to request a clear description of the defect. Provide a short heading such as **Bug report** and a free-form answer option.
+2. Ask for additional details only when needed: expected versus actual behavior, steps to reproduce, affected environment/version, severity, frequency, logs, and known dependencies. User-provided severity is an estimate until corroborated.
+3. Preserve the user's wording and relevant evidence. Do not require the user to know a root cause or to provide every optional field.
+4. Advance when enough information exists for a focused investigation; otherwise ask a targeted follow-up.
 
-Use the `question` tool to prompt the user for a clear, concise description of the issue. Provide a short header such as `Bug report` and at least one choice (for example, `Describe the issue`); a free-form answer is always available.
-*Optional:* Request the user to estimate severity, provide specific reproduction steps, or mention known environmental details if available.
+## Phase 2: Technical investigation, reproduction, and draft
 
----
+1. Record investigation in progress and delegate to `general` when execution is needed, otherwise `explore`. Supply the exact bug report, resolved documents, and safety restrictions. Await a verified final report.
+2. Read the requirements, plan, testing strategy, and existing bug tracker. Identify the expected behavior, affected modules, dependencies, and current implementation context. Check the tracker's **Current Bug Reports** or equivalent active-issues section for duplicates and related issues. If a likely duplicate exists, report its identifier and differences to the orchestrator; ask the user whether to update or link it instead of blindly appending a duplicate.
+3. Determine the applicable reproduction method from the testing strategy. When it defines a **Manual Dynamic Testing** procedure, use that procedure and its documented runner, startup configuration, inputs, and captures. When another method is specified, follow it instead. Do not invent an interactive terminal runner.
+4. Before execution, enforce any **Special Case** or destructive-workflow safety gates. Where required, prepare an isolated sandbox, copy relevant current source from the working repository into it, and perform mandatory validations. Never copy generated binaries or runtime configurations back into the working repository. Keep captures and logs in authorized temporary locations, not test directories or Git history. Terminate temporary sessions/processes when finished.
+5. Record one of four reproduction outcomes:
+   - **Reproduced:** the reported behavior was observed with supporting steps and output.
+   - **Partially reproduced:** some but not all behavior was observed; identify the gap.
+   - **Attempted, not reproduced:** execution completed but did not demonstrate the reported defect.
+   - **Unavailable:** reproduction could not be attempted safely or with the available environment; state why.
+6. Determine whether later automated regression coverage is warranted under the testing strategy. Record this as a recommendation for the testing workflow; do **not** add or modify tests here.
+7. Draft an entry using the existing tracker format where possible, including:
+   - Clear title and proposed identifier (only if the tracker convention supports one).
+   - Reported behavior and expected versus actual results.
+   - Severity/priority with supporting rationale and any uncertainty.
+   - Affected modules, dependencies, and requirement references.
+   - Reproduction status, environment, exact verified steps, and evidence; if unverified, describe attempted steps without presenting them as verified.
+   - Suspected cause clearly labeled as a hypothesis, if applicable.
+   - Suggested regression-test follow-up and current status.
+8. Return the **complete proposed entry** to the orchestrator with `STATUS: COMPLETE` if evidence and limitations are accurately recorded. Use `BLOCKED` for an unresolved safety/authority issue, or `FAILED` with diagnostics for an unsuccessful technical investigation that prevents drafting.
 
-## Phase 2 — Technical Analysis, Manual Verification & Drafting
+**Phase gate:** No tracker write is permitted during intake or investigation. Proceed to Phase 3 only with a complete, reviewable draft.
 
-Once intake details are received, record the combined analysis and manual verification step as `in_progress` with `todowrite`, call the `subagent` tool with `agent: general` (interactive shell reproduction is required), and **immediately end your turn**.
+## Phase 3: User verification and approval
 
-> Read `./Requirements.md`, `./Plan.md`, `./Testing Strategy.md`, and the existing `./Bugs.md`.
-> Parse the user's provided bug report:
-> "[Insert User Bug Report Here]"
-> 
-> Execute manual dynamic verification to confirm and analyze the bug behavior before drafting the entry:
-> 
-> 1. **Dynamic Reproduction Session:** Read the 'Manual Dynamic Testing' section of `./Testing Strategy.md`. Formulate the appropriate application startup command, runtime configuration, and specific sequence of interactive user inputs needed to exercise and expose the reported bug.
-> 2. **Run and Capture:** Launch the interactive execution session using the session management tool or runner specified in `./Testing Strategy.md`, send the keypresses/inputs to navigate to the faulty behavior, and capture the terminal state. Enforce the following execution rules strictly during reproduction:
->    - *CRITICAL — Environment Isolation & Safety Gates:* Parse `./Testing Strategy.md` for any "Special Case" testing requirements or destructive workflows. If triggered, set up the specified isolation environment (such as a temporary sandbox directory) and execute mandatory validation gates before launching the session.
->    - *STATE SYNCHRONIZATION POLICY:* Copy relevant application files from the active working repository into the sandbox environment before testing. Do not copy runtime configs or generated binaries back into the working repository.
->    - *Foreground Shell Timeout Rule:* Pass an explicit foreground `timeout: 600000` (10 minutes) on reproduction/verification `shell` commands so OpenCode V2 does not auto-background commands at the 2-minute default.
->    - *Scratch Artifact Pattern:* Write state captures or text dumps strictly to temporary locations (e.g., `/tmp/`). Never write to automated test directories or git history.
->    - *Session Cleanup:* Terminate and clean up the interactive session or background process once states are captured—no child processes may remain running when you conclude.
-> 3. **Duplicate & Dependency Checks:** Check the 'Current Bug Reports' section of `./Bugs.md` to ensure the bug is not a duplicate. Cross-reference `./Requirements.md` and `./Plan.md` to identify dependencies and affected modules.
-> 4. **Test Suitability:** Reference `./Testing Strategy.md` to determine if a new automated test case is required later to prevent this bug from reoccurring.
-> 
-> **CRITICAL:** Perform NO code changes, refactoring, or active bug fixes. Draft a structured entry for `./Bugs.md` containing: Clear Title, Severity/Priority, Dependencies, and the verified, precise workflow required to reproduce the bug based on your manual dynamic testing results. Return this draft to the orchestrator and conclude with `STATUS: COMPLETE`.
+1. Present the entire proposed bug entry to the user, including reproduction status and uncertainty, through `question` or the available user-approval mechanism.
+2. Offer clear choices such as **Approve** and **Request changes**, with free-form feedback supported.
+3. **Wait for explicit approval of the exact entry.** Silence, tool success, or earlier permission to investigate does not constitute approval to append it.
+4. If changes are requested, revise the draft through the appropriate delegated investigation or drafting step, then present the updated entry again for approval. Do not reuse approval for a materially changed entry.
+5. If the user declines or approval is unavailable, stop without modifying the tracker.
 
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Do NOT invoke `question` for Phase 3 until Phase 2's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE` and the written draft.
+## Phase 4: Finalize the approved tracker entry
 
----
+1. Record finalization in progress. Delegate to `general`, embedding the **exact approved entry** and the resolved tracker path in its prompt.
+2. Re-read the tracker immediately before editing to detect new duplicates, changed identifiers, or concurrent edits. If the approved entry would conflict with current tracker state, return `BLOCKED` for user review rather than silently changing its meaning.
+3. Append the approved entry to **Current Bug Reports** or the project's equivalent active-issues section. Update the tracker’s **Project Roadmap** or status summary when such a section exists and is part of its conventions. Do not alter unrelated entries or files.
+4. Re-read the updated tracker and verify the exact approved content appears once, in the correct location, with consistent identifier/status and any required summary update.
+5. Return the tracker path, recorded bug title/ID, write verification, and `STATUS: COMPLETE`. Otherwise return `BLOCKED` or `FAILED` with the precise reason, without claiming the bug was saved.
+6. Only after verified completion, mark the final `todowrite` item complete and inform the user that the issue is tracked and available for the `sdlc-bug-fix` workflow.
 
-## Phase 3 — User Verification
+## Example
 
-Once Phase 2's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`, mark Phase 2 `completed` in `todowrite` and review the entry drafted by the `general` subagent. Use the `question` tool to present the draft directly to the user for structural review and validation (offer choices such as `Approve` and `Request changes`). 
-
-**WAIT:** Do not proceed to Phase 4 until the user provides explicit approval. If the user requests alterations, re-run Phase 2 with their feedback (ending your turn and waiting for the updated `<background-result kind="subagent">`).
-
----
-
-## Phase 4 — Document Finalization
-
-Once approved by the user, record the write step as `in_progress` with `todowrite`, call the `subagent` tool with `agent: general` (**embedding the exact approved bug entry in the prompt**), and **immediately end your turn**.
-
-> Approved Bug Entry to Record:
-> "[Insert Full Approved Bug Entry Here]"
-> 
-> Only modify `./Bugs.md` (do not modify source, test, or config files).
-> Append the approved bug entry to the 'Current Bug Reports' section of `./Bugs.md`.
-> Update the 'Project Roadmap' or status summary section within `./Bugs.md` to reflect the new tracked item.
-> 
-> Return a confirmation when `./Bugs.md` has been saved, and conclude with `STATUS: COMPLETE`.
-
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Only after Phase 4's `<background-result kind="subagent">` returns `STATUS: COMPLETE` should you mark Phase 4 `completed` in `todowrite` and inform the user that the bug has been tracked and is ready for the `sdlc-bug-fix` pipeline.
+A user reports an intermittent failure after saving a setting. If the project testing strategy requires browser-based reproduction but the necessary environment is unavailable, draft the report with **Reproduction: Unavailable**, the user's steps labeled as reported, the missing environment documented, and a suggested regression test. Ask for approval before adding it to the tracker. Do not claim that the failure was reproduced.

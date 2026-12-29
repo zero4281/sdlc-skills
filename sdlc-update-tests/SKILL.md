@@ -1,155 +1,99 @@
 ---
 name: sdlc-update-tests
-description: Use this skill to review and update the test suite after code changes.
+description: review and update a project's existing tests after code changes, consolidate redundant coverage, verify required suites, and synchronize its testing strategy inventory. Use when asked to update or maintain tests following implementation.
 ---
 
 # Skill Instructions
 
-**Constraint:** Do not modify any core source files. Only modify files located within the test directories defined in `./Testing Strategy.md` (and `./Testing Strategy.md` itself in Phase 4). Use the `todowrite` tool (requires `experimental.todo: true`) to track all execution items.
+**Purpose:** Maintain accurate, efficient, project-defined test coverage after code changes. Preserve four phases: (1) three sequential analyses, (2) per-file/workflow test changes, (3) primary and comprehensive verification, and (4) testing-strategy inventory updates.
 
-⚠️ **STRICT AGENT BOUNDARY & ORCHESTRATION RULES:**
-- You are acting SOLELY as an **orchestrator**. You must NOT perform direct work (file edits, code analysis, or terminal execution) in the main interface.
-- All technical inspection, file updates, and shell executions MUST be delegated via the `subagent` tool.
-- Call `subagent` with `agent` (`general`, or `explore` for read-only analysis), a short `description`, and a complete, self-contained `prompt`. Subagents start with fresh context, so restate every path, selection, prior finding, and constraint.
-- **HOW `subagent` WORKS IN OPENCODE V2 (NON-BLOCKING):** Calling `subagent` does **not** wait for the child to finish—it returns immediately with only a `sessionID`. The child's actual output arrives **only after you end your response turn**, delivered as a `<background-result kind="subagent">` message in a later turn.
-- **HARD ONE-`subagent`-PER-TURN RULE (OVERRIDES PARALLEL TOOL CALLING):** Invoke `subagent` **at most ONCE per assistant turn**. Immediately after calling `subagent`, **STOP and END YOUR RESPONSE TURN** (output at most a brief one-line status note and make zero additional tool calls). Do **NOT** call another `subagent`, advance to the next item or phase, load another skill, or mark the item `completed` until the `<background-result kind="subagent">` message arrives.
-- **PREMATURE-IDLE / BACKGROUND-SHELL GUARD:** OpenCode V2 sends `<background-result kind="subagent">` *each time* a child session goes idle—including if a long `shell` command exceeded the 120s default timeout and moved to the background while still running. Every subagent prompt MUST require ending its final report with `STATUS: COMPLETE` (or `STATUS: BLOCKED`). When `<background-result kind="subagent">` arrives, inspect it: while a command is confirmed still running, **do NOT advance or spawn another `subagent`**—end your turn and wait for that command's completion result. If the child has finished all commands but its final deliverable or `STATUS:` marker is missing, treat the result as `STATUS: FAILED` and use the applicable recovery path rather than waiting for another command-completion result. If outstanding work cannot be determined, halt and report that uncertainty instead of advancing or assuming a follow-up will arrive.
-- V2 subagents cannot launch their own subagents (`experimental.subagent_depth` defaults to 1). All delegation happens from this orchestrator; a subagent that hits a blocker returns and you decide the next step.
-- **`todowrite` TURN DISCIPLINE:** `todowrite` is progress tracking only (requires `experimental.todo: true`); it does not dispatch work. Keep at most **one** item `in_progress` at any time. Never mark the newly dispatched item `completed` in its dispatch turn (receiving a `sessionID` only means work started); mark it `completed` only after its verified final `<background-result kind="subagent">` arrives. You may complete a verified predecessor before dispatching the next item in the same result-handling turn.
+## Shared orchestration and safety contract
 
-**EXECUTION POLICY:** Perform workflow steps strictly in sequence—one `subagent` dispatch per turn, followed immediately by ending your turn to await `<background-result kind="subagent">`. Never spawn concurrent subagents.
+- **Orchestrator boundary:** The primary agent coordinates only. Delegate file inspection, analysis, edits, and test execution using `subagent` (`explore` for read-only investigation; `general` for authorized test execution or edits). `todowrite` tracks progress but does not dispatch tasks. If unavailable, maintain a conversational checklist. Keep at most one dependent top-level item `in_progress`.
+- **Subagent context:** Supply each child with the selected work item, resolved document paths, findings from earlier steps, allowed paths, testing commands, safety rules, and deliverable. Require `STATUS: COMPLETE`, `STATUS: BLOCKED`, or `STATUS: FAILED`, plus evidence, tests/files changed, commands and exit codes, remaining issues, and next action. Wait for finite commands and nested work to finish; never treat dispatch or an idle notification as completion. Follow the actual OpenCode 2.7.0 lifecycle rather than fixed session-ID or turn-boundary assumptions.
+- **Sequential work:** Phase 1's three analyses must occur in order, each incorporating earlier findings. In Phase 2 handle one target test-file/workflow group at a time; in Phase 3 repair one failing test file at a time. Do not overlap dependent edits. Optional bounded read-only delegation to `explore` is permitted when useful and within configured depth (target 2); the parent retains responsibility.
+- **Documentation discovery:** First read applicable `AGENTS.md` instructions for document mappings and project rules. Otherwise resolve `Requirements.md`, `Plan.md`, and `Testing Strategy.md` by conventional names, then inspect equivalent documents. Confirm purposes and authority. Requirements define behavior; the plan's **Testing & Verification Status** section identifies current testing tasks; the testing strategy defines test directories, canonical workflows, commands, isolation, mocks, consolidation, inventories, and timeouts. If a required document/command is ambiguous or missing, return `BLOCKED`; do not invent a framework or runner.
+- **Modification scope:** Never modify core application source. During Phases 1-3, only edit files within test directories authorized by the resolved testing strategy, and only in Phase 2 or authorized Phase 3 repair steps. Phase 1 is read-only. In Phase 4, modify **only the resolved testing-strategy document**. Do not modify requirements, plan, other Markdown, application configuration, or unrelated user changes.
+- **Testing commands:** Use the testing strategy's designated targeted/single-file, primary, and full/comprehensive commands. Do not substitute ad hoc inline code such as `python -c` for documented test commands. Run finite verification with an appropriate timeout (OpenCode 2.7.0 defaults Code Mode shell calls to ten minutes; honor longer project-defined runtimes, including slow E2E suites). Wait for full output and exit status. Do not mark a background test as passed. Use project-defined sandbox and cleanup rules.
+- **Repair budget:** At most **three unsuccessful targeted correction attempts per work item or failing test file**, across subagents and phases. Diagnose the observed failure, make a targeted change, and re-run relevant verification. Do not reset the counter when delegating or rerunning the suite. Stop early when the failure is in core source or further attempts are unproductive. After three failed attempts return `FAILED` with diagnostics and request authorization before continuing. Do not weaken assertions or delete meaningful coverage to obtain a pass.
+- **Bug handoff:** When a failure is caused by core source that this skill cannot modify, return `BLOCKED` with expected/actual behavior, reproduction steps, source locations, and test output. The orchestrator may invoke `sdlc-bug-create` and must honor that skill's explicit user approval before writing a bug. Never silently file an issue, change application source, or call the bug logged until its tracker write is verified. A logged blocker is **not** a passing test.
 
----
+## Phase 1: Analyze (three sequential items)
 
-## Phase 1 — Analyze
+All three items are read-only. Before each, read the testing strategy for designated test folders, canonical workflows, consolidation/anti-redundancy rules, mock/interception rules, and targeted/primary/full test commands. Read requirements and specifically **Section 3: Testing & Verification Status** of the plan; do not treat unrelated implementation tasks as testing requirements. Pass earlier summaries into subsequent prompts.
 
-**Constraint:** Execute Items 1, 2, and 3 across **three separate, sequential turns**. Do NOT dispatch more than one `subagent` in the same turn. Each subsequent item depends on the prior item's returned summary and must incorporate it into its delegation prompt. You must NOT read project files yourself—delegate every step via `subagent`.
+### Item 1: Coverage gaps and workflow mapping
 
-Include the following shared context and execution rules in every Phase 1 delegation prompt:
+1. Delegate a comparison of requirements, plan testing tasks, strategy coverage expectations, and existing test files.
+2. For each missing behavior, prefer **extending an existing canonical workflow test** in its matching file when that test already exercises the relevant screen, request, or lifecycle. Specify the existing test and exact additional assertions.
+3. Propose a new workflow test only for a genuinely distinct workflow or isolated edge case that cannot be merged without harming determinism. Prefer existing test files; create a new file only when the strategy explicitly requires or permits it.
+4. Where the project strategy specifies settings-to-frontend persistence testing, verify a **custom saved value** in the target UI, not merely default values on a homepage. Do not impose settings-page conventions on unrelated projects.
+5. Return a gap-to-target-file/workflow mapping and any necessary canonical test-list updates, ending `STATUS: COMPLETE` when evidence is sufficient.
 
-- Read `./Testing Strategy.md` to locate the designated testing folders, testing principles, consolidation/workflow rules, and execution commands.
-- Extract the **primary test suite execution command**, the **full/comprehensive test suite execution command** (if defined), and any **targeted single-file runner commands** defined near the top of `./Testing Strategy.md` (or in its validation commands section). ALWAYS run tests using these designated commands. **DO NOT run tests or execute code using ad-hoc inline snippets (such as `python -c '[code]'`).**
-- **Foreground Shell Timeout Rule:** If executing any verification script via `shell`, NEVER set `background: true`, and always pass an explicit foreground `timeout: 600000` (10 minutes) so OpenCode V2 does not auto-background the command at the 2-minute default. Wait for full command output before finishing.
-- Do not modify any files during Phase 1 analysis.
-- Read `./Requirements.md` and **specifically Section 3 (Testing & Verification Status) of `./Plan.md`** before starting. Do not review core implementation tasks outside of this section.
-- Return a written summary of findings, including a list of specific fixes and consolidations needed, and conclude your final message with `STATUS: COMPLETE`.
+### Item 2: Stale, redundant, and slow tests
 
-### Item 1 — Coverage Gaps & Workflow Mapping
+1. Pass Item 1's proposed extensions into this analysis to avoid conflicting recommendations.
+2. Identify stale selectors, methods, return values, removed behavior, and obsolete expectations using requirements and current implementation evidence.
+3. Identify redundant micro-tests, repeated setup/login/navigation/request flows, overlapping suites, and excessive runtime, especially where the project's E2E/UI strategy favors consolidation.
+4. Recommend merging single-property checks into deterministic multi-step workflows **only when coverage and failure diagnosis remain adequate**. Do not remove distinct edge-case coverage merely to reduce test count.
+5. Where applicable, flag default-only configuration tests, client-side overrides that conceal actual persistence, and duplicate coverage.
+6. Return proposed consolidation/removal groups, target files, expected coverage retained, and runtime rationale with `STATUS: COMPLETE`.
 
-Record Item 1 as `in_progress` with `todowrite` (Items 2 and 3 may be listed as `pending`, with **only** Item 1 `in_progress`), dispatch **only** Item 1 via `subagent` (`agent: general`), and **immediately end your turn**:
+### Item 3: Mocking and interception compliance
 
-> Read `./Testing Strategy.md`. Locate the designated testing folders and the canonical workflow descriptions. Compare behaviors specified in `./Requirements.md`, Section 3 of `./Plan.md`, and the behavioral/coverage sections of `./Testing Strategy.md` against the existing test files.
-> 
-> For each specified behavior with missing coverage, classify how it should be addressed while maintaining the anti-redundancy and workflow-consolidation guidelines in `./Testing Strategy.md`:
-> 1. **Extend Existing Workflow Test (Preferred Default):** Identify the specific existing test in the matching test file whose workflow already exercises the relevant screen, lifecycle, or request flow, and specify the exact assertions to fold into that test.
-> 2. **Create New Workflow Test (Only When Distinct):** Propose a new test method/block *only* when the behavior represents a genuinely distinct workflow or isolated edge case that cannot be combined into an existing test without breaking determinism. Note how the new test should be recorded in the canonical test list in `./Testing Strategy.md`.
-> 
-> **Configuration Testing Rule:** Configurable settings must never be tested by checking default values on the homepage/frontend alone; they must be tested in a workflow that sets custom values on the settings page, saves, and verifies those values on the target page (per `./Testing Strategy.md`).
-> 
-> New or extended tests must stay within the existing file that matches their coverage area — do not create new test files unless explicitly required by `./Testing Strategy.md`. Return a written summary listing each gap, the target file and existing test to extend (or new workflow test to add), and any updates needed for the test list in `./Testing Strategy.md`. Conclude with `STATUS: COMPLETE`.
+1. Pass the combined target-file changes from Items 1 and 2 into this analysis.
+2. Read the strategy's mocking, route interception, and configuration override rules.
+3. If the strategy specifies a mock-verification script and it exists, run it with the documented interpreter/command and an appropriate finite timeout. Otherwise inspect test files manually for violations; do not invent a script.
+4. Report specific violations and affected files, with evidence and proposed corrections. Return `STATUS: COMPLETE` when the review finishes.
 
-**WAIT (END TURN):** End your response immediately after calling `subagent` for Item 1. Do NOT dispatch Item 2 until Item 1's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`.
+**Phase gate:** Begin Phase 2 only after all three analyses have verified final reports. Group their findings by target test file and workflow.
 
-### Item 2 — Stale, Redundant & Excess Tests (Test Count & Execution Time Optimization)
+## Phase 2: Fix, consolidate, and verify
 
-Once Item 1's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`, update `todowrite` to mark Item 1 `completed` and Item 2 `in_progress`. Dispatch **only** Item 2 via `subagent` (`agent: general`), **embedding Item 1's coverage/extension summary into the prompt** so Item 2's consolidation and removal proposals align with (and never conflict with) the tests Item 1 plans to extend, then **immediately end your turn**:
+For each target file/workflow group, sequentially:
 
-> Review the Item 1 coverage and workflow-extension plan provided below so your consolidation/removal proposals align with it without conflict:
-> "[Insert Item 1 Summary Here]"
-> 
-> Scan the existing tests within the designated test directories with a strict focus on **aggressively reducing test count and execution time** (especially for End-to-End [E2E] / UI / browser test suites where setup, navigation, and teardown overhead is high) against `./Requirements.md`, current source code, and the consolidation guidelines in `./Testing Strategy.md`:
-> 1. **Stale Tests:** Identify tests that no longer match the current source code or requirements (e.g., outdated selectors, return values, removed methods, changed geometry, or superseded behavior).
-> 2. **Redundant, Fragmented & Slow Tests:** Identify tests that violate the consolidation guidelines or bloat execution time in `./Testing Strategy.md`, including:
->    - Separate single-property, single-field, or granular micro-tests that repeat the same setup, login, form save, or HTTP request and should be merged into unified multi-step workflow tests.
->    - Overlapping test cases across suites that verify the same functional behaviors.
->    - Tests that check hard-coded default values on the homepage/frontend when they should be setting custom values in the settings page and testing for those values.
->    - Tests that misuse client-side config overrides as a substitute for real settings persistence, or duplicate coverage already provided by another test in the suite.
-> 
-> Return a written summary listing each stale, redundant, or fragmented test group, proposed test consolidations or removals to shrink the test suite and execution time, and the specific update needed. Conclude with `STATUS: COMPLETE`.
+1. Mark the group `in_progress` and delegate to `general` with the combined coverage, consolidation, and mocking findings.
+2. Modify only the authorized test files. Extend matching workflows, consolidate redundant tests, repair stale expectations, and fix strategy-defined mocking/interception violations. Preserve distinct coverage and deterministic behavior.
+3. Apply the strategy's configuration-testing rule when relevant: save a custom setting and verify the actual resulting behavior instead of relying on defaults or test-only overrides.
+4. Use the strategy's targeted single-file runner for the affected suite, or its primary command when no targeted command is defined. Do not use ad hoc inline execution. Wait for full output and exit code.
+5. Diagnose failures and repair only within the test scope, subject to the three-attempt budget. If core source is defective, stop modifying the test and return `STATUS: BLOCKED` with a structured bug summary for the `sdlc-bug-create` handoff.
+6. Return changed test files, tests extended/created/merged/removed, assertions and coverage retained, targeted command and result, and `STATUS: COMPLETE` only when applicable targeted verification passes. The orchestrator must not start the next group before verifying this result.
 
-**WAIT (END TURN):** End your response immediately after calling `subagent` for Item 2. Do NOT dispatch Item 3 until Item 2's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`.
+**Blocked groups:** A source-code blocker must be tracked accurately. If the user approves filing it through `sdlc-bug-create`, preserve the blocked test and its evidence. Do not count a filed blocker as a pass or advance to final success while required tests remain failing.
 
-### Item 3 — Mocking Compliance
+## Phase 3: Verify and retest
 
-Once Item 2's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`, update `todowrite` to mark Item 2 `completed` and Item 3 `in_progress`. Dispatch **only** Item 3 via `subagent` (`agent: general`), **passing the planned target-file changes from Items 1 and 2**, then **immediately end your turn**:
+### Step 1: Primary suite
 
-> Context from Items 1 and 2 (planned workflow extensions, consolidations, and target test files):
-> "[Insert Combined Target Files & Planned Changes Summary Here]"
-> 
-> Read `./Testing Strategy.md` to check if a mock verification script path is defined in the configuration parameters. If a verification script is specified and exists on disk, run it via `shell` using the environment's appropriate interpreter (foreground only — NEVER set `background: true`, and pass `timeout: 600000`). Otherwise, manually scan the test directory files to ensure mocking, route-interception, and config-override patterns match the compliance and intercept rules defined in `./Testing Strategy.md`, paying special attention to the files targeted in Items 1 and 2. Note any violations. Return a written summary listing any violations found, and conclude with `STATUS: COMPLETE`.
+1. Delegate execution of the exact **primary** suite command from the testing strategy. Use the documented environment, isolation, and appropriate finite timeout.
+2. Wait for the complete output and exit code. Return suite/test counts when the runner provides them, names and locations of every failure, and `STATUS: COMPLETE` **only if the suite passed**. Return `FAILED` for test failures and `BLOCKED` for unavailable prerequisites. Never use `COMPLETE` to mean merely that a failing command finished.
 
-**WAIT (END TURN):** End your response immediately after calling `subagent` for Item 3. Do NOT begin Phase 2 or create Phase 2 work items until Item 3's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`.
+### Step 2: Iterative targeted repairs
 
----
+1. For each failing test file, one at a time, delegate diagnosis, a targeted test-only correction, and the strategy's single-file verification command.
+2. Do not change application source or weaken legitimate expectations. A source defect triggers the bug handoff and `BLOCKED` status.
+3. Enforce three unsuccessful repair attempts per failing file across reruns and agents. Report exhausted or unresolved failures without claiming success.
+4. After eligible failing files have been repaired, rerun the **primary** suite as a separate dependent verification step. Do not proceed to the comprehensive suite until it passes completely.
 
-## Phase 2 — Fix, Consolidate & Verify
+### Step 3: Full/comprehensive suite
 
-Once all three Phase 1 `<background-result kind="subagent">` summaries have returned with `STATUS: COMPLETE` (and Item 3 is marked `completed` in `todowrite`), group the combined findings **by target test file / workflow** so related additions, updates, consolidations, and mock-compliance fixes in the same file are executed together cleanly.
+1. After the primary suite passes, run the strategy's **full/comprehensive** suite command. If no separate command is defined, use the primary command as the documented fallback and report that fact.
+2. Use a finite timeout appropriate to the documented suite runtime; long-running browser/E2E suites may require more than ten minutes. Wait for all results.
+3. If a test fails, return to Step 2 for targeted repairs within the remaining attempt budget, then rerun the necessary primary and full suites. Never silently skip failing tests or treat logged blockers as passed.
+4. Return `STATUS: COMPLETE` only when both required primary and comprehensive validation gates pass with no unresolved required failures. Otherwise return `BLOCKED` or `FAILED` with diagnostics.
 
-**Constraint:** Execute **strictly one target test-file/workflow group per turn**. Mark only the current group `in_progress` in `todowrite` (remaining groups stay `pending`), dispatch **one** `subagent` (`agent: general`), and **immediately end your turn**. Wait for its verified `<background-result kind="subagent">` before moving to the next group.
+## Phase 4: Update the testing strategy
 
-Each delegation prompt must include:
+Only after Phase 3's required suites pass:
 
-- The specific test file and the exact workflow test(s) to extend, consolidate, modify, or remove (from the Phase 1 analysis summaries), prioritizing aggressive consolidation of micro-tests into unified multi-step workflows to reduce overall test count and test suite execution time.
-- The constraint: only modify files inside the project's designated test directories, and adhere strictly to the workflow-consolidation and settings-to-frontend rules in `./Testing Strategy.md`.
-- **Test Command Rule:** Read the targeted single-file test runner command matching the modified test file's suite/directory (or the primary test runner command if no single-file runner is specified) in `./Testing Strategy.md` and run it against the modified test file to verify the change. **DO NOT use ad-hoc inline snippets (such as `python -c`).**
-- **Foreground Shell Timeout Rule (CRITICAL):** When running the test file via `shell`, NEVER pass `background: true`. Always pass an explicit foreground `timeout: 600000` (10 minutes, or `timeout: 1200000` [20 minutes] for slow E2E/browser suites) so OpenCode V2 does not auto-background the test run after 2 minutes. Do not conclude your work while any test command is still running.
-- **Iterative Verification:** After applying the changes, run the relevant test file command to verify that the consolidated/updated workflow passes cleanly. Continue adjusting the test until it passes, then conclude your summary with `STATUS: COMPLETE`.
-- **Unresolvable Blockers & Bug Filing:** If a test fails due to a bug or limitation in core source code (which cannot be modified per constraints):
-  1. Stop attempting to modify the test file.
-  2. Gather the exact core code failure details, including steps to reproduce, expected vs. actual behavior, and affected source files.
-  3. Formulate a structured bug summary and conclude with `STATUS: BLOCKED` so the orchestrator can load the `sdlc-bug-create` skill to log the issue into `./Bugs.md`. Do not attempt to load the skill or launch agents yourself (`subagent_depth` defaults to 1).
+1. Delegate to `general` with the exact resolved testing-strategy path and the complete verified test-change inventory. **Only modify that strategy document.**
+2. Obtain exact test counts per file and suite using the enumeration commands defined in the strategy or the test runner's supported listing flags. Never guess counts or estimate them from filenames.
+3. Update canonical workflow test descriptions and inventory tables for added, renamed, merged, or removed tests. Synchronize per-file and total counts with actual enumeration results.
+4. Remove or mark resolved coverage-gap entries that are now addressed. Preserve unrelated testing guidance, safety rules, and still-open gaps.
+5. Re-read the updated strategy and compare its inventory/counts with the verified test suite. Return the file changed, enumerated counts, updated sections, and `STATUS: COMPLETE` only after successful write and verification.
 
-If a Phase 2 `subagent` returns `STATUS: BLOCKED`, load and complete the `sdlc-bug-create` workflow sequentially (one turn/step at a time) before dispatching the next Phase 2 group.
+**Final report:** Summarize tests added/modified/merged/removed, commands executed, primary and full suite results, verified inventory counts, unresolved handoffs, and any remaining blockers. Do not report the workflow complete if Phase 4 was not verified.
 
-**WAIT (END TURN):** End your turn after every single Phase 2 `subagent` dispatch. Do NOT begin Phase 3 until every Phase 2 group has returned a final `<background-result kind="subagent">` with `STATUS: COMPLETE` (or `STATUS: BLOCKED` with its bug report filed in `./Bugs.md`).
+## Example
 
----
-
-## Phase 3 — Verify & Retest
-
-**Constraint:** The orchestrator must not run test execution commands directly. Dispatch one `general` subagent per turn and end your turn immediately after each call to await its final `<background-result kind="subagent">`.
-
-1. **Initial Verification Run:**
-   Record the primary verification item as `in_progress` with `todowrite`, dispatch **one** `subagent` (`agent: general`), and **immediately end your turn**:
-   
-   > Read `./Testing Strategy.md` to extract the primary test suite execution command (e.g., from §1.1 or §10.0). Execute that exact command in the terminal via `shell` in the foreground: NEVER set `background: true`, and pass `timeout: 600000` (10 minutes, or higher if `./Testing Strategy.md` specifies a longer runtime) so the runner does not auto-background at 2 minutes. **Do not use ad-hoc inline snippets (such as `python -c`).** Wait for the full test runner output and exit code before responding. If all tests pass, return a summary confirming 100% pass rate and end with `STATUS: COMPLETE`. If any tests fail, list every failing test name, the specific assertion failure/error output, and the file location, and end with `STATUS: COMPLETE`.
-
-   **WAIT (END TURN):** End your turn immediately. Do NOT proceed until the `<background-result kind="subagent">` arrives with complete test runner results and `STATUS: COMPLETE` (if the runner auto-backgrounded and is still running, end your turn again and wait for the follow-up `<background-result kind="subagent">`).
-   
-2. **Iterative Repair Loop:**
-   If the primary test suite reported failing tests:
-   
-   - Execute **strictly one failing test file per turn**: mark that file's repair item `in_progress` with `todowrite`, dispatch **one** `subagent` (`agent: general`), and **immediately end your turn** until its `<background-result kind="subagent">` returns.
-   - Instruct the `general` subagent to analyze the specific test failure, inspect the test file, apply the required fix within the test directory, and re-run the specific test file in the foreground (`timeout: 600000`, never `background: true`, **no `python -c` snippets**) to confirm the fix passes before returning `STATUS: COMPLETE`.
-   - If a test cannot pass because of a defect in core source implementation code, instruct the `general` subagent to gather the details and return a structured blocker report ending with `STATUS: BLOCKED`; the orchestrator then loads the `sdlc-bug-create` skill and completes filing the bug report in `./Bugs.md` sequentially before proceeding.
-   - Once all individual failing test files have been repaired (or logged as blocked), re-run Step 1 (Initial Verification Run) in its own dedicated `subagent` turn and wait for its `<background-result kind="subagent">` before moving to Step 3.
-   
-   **WAIT (END TURN):** Do not proceed to Step 3 until the primary test suite re-run returns `<background-result kind="subagent">` confirming all non-blocked tests pass cleanly.
-   
-3. **Final Full-Suite Validation:**
-   Once the primary test suite passes cleanly, record the final full-suite validation item as `in_progress` with `todowrite`, dispatch **one** `subagent` (`agent: general`), and **immediately end your turn**:
-   
-   > Read `./Testing Strategy.md` to extract the **full/comprehensive test suite execution command** (if `./Testing Strategy.md` does not define a separate full/comprehensive suite command, extract the **primary test suite execution command**). Execute that exact command via `shell` in the foreground: NEVER set `background: true`, and pass `timeout: 1200000` (20 minutes, or higher if `./Testing Strategy.md` documents a longer full-suite runtime) so the suite never hits the 2-minute default timeout and auto-backgrounds. **Do not use ad-hoc inline snippets (such as `python -c`).** Wait for the entire suite to finish and analyze the full output. Confirm every suite result and end your report with `STATUS: COMPLETE`.
-
-   If any tests fail during this run, repeat Step 2 (Iterative Repair Loop) one failing test file per turn using its targeted single-file runner command, then re-run this full/comprehensive test suite execution command in a fresh `subagent` turn as the final validation gate.
-   
-**WAIT (END TURN):** End your turn after dispatching Step 3 and repeat this verification loop as needed until `<background-result kind="subagent">` explicitly returns `STATUS: COMPLETE` confirming that both the **primary test suite** and the **full/comprehensive test suite** completed and passed with zero unlogged failures. Do NOT dispatch Phase 4 while any test run is still executing.
-
----
-
-## Phase 4 — Update Testing Strategy
-
-Only after Phase 3's final `<background-result kind="subagent">` confirms `STATUS: COMPLETE` (and Phase 3 is marked `completed` in `todowrite`), record the Phase 4 documentation item as `in_progress` with `todowrite`, call `subagent` (`agent: general`), and **immediately end your turn**:
-
-> Update `./Testing Strategy.md` only:
-> 
-> 1. **Re-enumerate test counts:** Run the test enumeration commands specified in `./Testing Strategy.md` (or the test runner's `--list` / `--list-tests` flags) via `shell` in the foreground (`timeout: 600000`, never `background: true`) to obtain the exact current test counts per file and suite. Never guess or hand-estimate counts.
-> 2. **Sync the canonical list of workflow tests & inventory tables:**
->    - If any new workflow test was added, or if existing tests were merged/renamed during Phase 2, update the corresponding workflow test descriptions and inventory tables in `./Testing Strategy.md` so the documented test list matches the test files on disk while preserving the guidelines that prevent redundancy.
->    - Update the per-file and total test count metrics in `./Testing Strategy.md` from the enumerated output.
-> 3. **Clean up resolved coverage gaps:** Remove any entries from the coverage gaps section that are now addressed.
-> 4. Do not change unrelated sections unless source code or requirement changes have made them factually incorrect.
-> 5. Conclude your summary with `STATUS: COMPLETE`.
-
-**WAIT (END TURN):** End your turn immediately after calling `subagent`. Only after Phase 4's `<background-result kind="subagent">` returns `STATUS: COMPLETE` should you mark the final `todowrite` item `completed` and present the final summary to the user.
+If a project's testing strategy defines a browser workflow that already saves settings, extend that test to verify another persisted value instead of adding a separate login-and-save test. Run its documented targeted command, then the primary and comprehensive suites. Enumerate actual test counts and update the strategy only after both suites pass. If the test exposes a source defect, return `BLOCKED` and initiate an approved bug-report handoff rather than changing source code here.

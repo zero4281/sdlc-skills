@@ -1,62 +1,56 @@
 ---
 name: sdlc-update
-description: Use this skill to perform a gap assessment between Requirements.md, Plan.md, and the source code, generating or replacing Update.md.
+description: compare project requirements, revision history, implementation plan, and source code to identify outstanding implementation gaps and regenerate the project update artifact. Use when asked to assess implementation drift or refresh an SDLC gap report.
 ---
 
 # Skill Instructions
 
-**Constraint:** Do not modify any source code files, configuration files, or files inside `./Tests/` (or designated test directories defined in `./Testing Strategy.md`). Only modify `./Update.md`. Do not include test coverage gaps or test file changes in this artifact. Use the `todowrite` tool (requires `experimental.todo: true`) to track the gap analysis lifecycle.
+**Purpose:** Produce a precise implementation-only gap assessment that drives `sdlc-implement`. Preserve the original two phases: (1) technical assessment of cumulative requirements, plan, and code, and (2) regeneration of the update artifact. Exclude test coverage and test-file work from this artifact.
 
-⚠️ **STRICT AGENT BOUNDARY & ORCHESTRATION RULES:**
-- You are acting SOLELY as an **orchestrator**. You must NOT perform direct work (file edits, code analysis, or terminal execution) in the main interface.
-- All technical inspection, file updates, and shell executions MUST be delegated via the `subagent` tool.
-- Call `subagent` with `agent` (`general`, or `explore` for read-only analysis), a short `description`, and a complete, self-contained `prompt`. Subagents start with fresh context, so restate every path, selection, prior finding, and constraint.
-- **HOW `subagent` WORKS IN OPENCODE V2 (NON-BLOCKING):** Calling `subagent` does **not** wait for the child to finish—it returns immediately with only a `sessionID`. The child's actual output arrives **only after you end your response turn**, delivered as a `<background-result kind="subagent">` message in a later turn.
-- **HARD ONE-`subagent`-PER-TURN RULE (OVERRIDES PARALLEL TOOL CALLING):** Invoke `subagent` **at most ONCE per assistant turn**. Immediately after calling `subagent`, **STOP and END YOUR RESPONSE TURN** (output at most a brief one-line status note and make zero additional tool calls). Do **NOT** call another `subagent`, advance to Phase 2, or mark the item `completed` until the `<background-result kind="subagent">` message arrives.
-- **PREMATURE-IDLE GUARD:** Every subagent prompt MUST require ending its final report with `STATUS: COMPLETE`. When `<background-result kind="subagent">` arrives, verify that the complete deliverable and `STATUS: COMPLETE` are present before advancing; if work is still running in the background, end your turn again and wait for the follow-up `<background-result kind="subagent">`.
-- V2 subagents cannot launch their own subagents (`experimental.subagent_depth` defaults to 1). All delegation happens from this orchestrator; a subagent that hits a blocker returns and you decide the next step.
-- **`todowrite` TURN DISCIPLINE:** `todowrite` is progress tracking only (requires `experimental.todo: true`); it does not dispatch work. Keep at most **one** item `in_progress` at any time. Never mark the newly dispatched item `completed` in its dispatch turn; mark it `completed` only after its verified final `<background-result kind="subagent">` arrives. You may complete a verified predecessor before dispatching the next item in the same result-handling turn.
+## Shared orchestration and safety contract
 
-**EXECUTION POLICY:** Perform steps strictly in sequence across separate turns. Dispatch Phase 1, end your turn immediately, and do not dispatch Phase 2 until Phase 1's `<background-result kind="subagent">` has returned with `STATUS: COMPLETE`.
+- **Orchestrator only:** The primary agent coordinates, tracks phases, and reviews results. It must not directly inspect project files, modify files, or execute shell commands. Delegate read-only investigation to `explore`, and authorized artifact writing to `general`, using `subagent`. Use `todowrite` only for progress tracking, never to dispatch work. If unavailable, maintain a conversational checklist. Keep at most one dependent top-level phase `in_progress`.
+- **Subagent context and results:** Supply each child a self-contained prompt with resolved paths, objectives, prior findings, constraints, and expected output. Require `STATUS: COMPLETE`, `STATUS: BLOCKED`, or `STATUS: FAILED`, with evidence, paths/line references, files changed, verification, and remaining uncertainties. Wait for a verified final result, including any finite background work, before advancing. Follow the actual OpenCode 2.7.0 subagent lifecycle rather than hardcoding session-ID, idle-notification, or turn-boundary assumptions.
+- **Optional nested delegation:** A subagent may delegate a bounded read-only investigation to `explore` when beneficial and permitted by the configured depth (target 2). Do not duplicate analysis or parallelize dependent phases. The parent owns evidence quality and completion.
+- **Documentation discovery:** Read applicable `AGENTS.md` instructions first for document mappings and project conventions. Otherwise locate `Requirements.md`, `Plan.md`, `Update.md`, and `Testing Strategy.md` by conventional filenames, then inspect equivalent documents. Validate their purposes and report ambiguous mappings as `BLOCKED`. Requirements are authoritative for expected functionality; the plan describes intended implementation; the codebase is evidence of actual behavior; the testing strategy identifies test directories to exclude from implementation analysis. Do not invent missing requirements, revisions, or file locations.
+- **Modification boundary:** This is a documentation-only workflow. Only create or update the resolved update/gap-assessment artifact. Never modify source, configuration, tests, requirements, plan, or testing strategy. Exclude all project-designated test directories from implementation-gap scanning. Do not include test coverage gaps, test-file changes, or testing work items in the generated update artifact; those belong to `sdlc-update-tests` and the testing plan.
+- **Failure and safety:** Respect project and OpenCode permissions. Preserve unrelated user changes. Diagnose any failed read/write/validation before retrying; allow no more than three unsuccessful targeted correction attempts per work item across subagents, then return `FAILED` and request explicit authorization. Stop early on missing authority or ambiguous requirements. Never report a generated artifact as saved until its contents have been verified on disk.
 
----
+## Phase 1: Technical gap assessment
 
-## Phase 1 — Technical Gap Assessment
+1. Record assessment `in_progress`, delegate to `explore`, and await a verified final report.
+2. Resolve and read the authoritative requirements, active plan, and testing strategy. Read the current update artifact if it exists to identify relevant unresolved context, except when it contains a known stale marker.
+3. **Stale markers:** If the update artifact contains `Update.md is stale — re-run /sdlc-update.` or `Update.md is stale — re-run the sdlc-update skill.`, treat the old assessment as stale and do not use it as evidence of implementation status. Apply the equivalent rule if the project uses a mapped filename and explicitly documents a stale marker.
+4. **Revision history:** Inspect the requirements' revision history when present. Determine the implementation baseline and target version from documented evidence. Identify skipped or intermediate revisions and compile their cumulative functional, structural, and architectural changes. If revision history or version information is missing, assess current authoritative requirements against code and plan without inventing intermediate versions; flag material ambiguity.
+5. **Plan reconciliation:** Read the active plan as the development baseline, but exclude **Section 3: Testing & Verification Status** (or its equivalent testing section) from implementation-gap work. When requirements and plan conflict, requirements govern expected behavior; report the contradiction explicitly rather than silently treating plan assertions as facts.
+6. **Code inspection:** Review relevant local source files, excluding all test directories identified by the testing strategy. Compare the implementation against the cumulative requirements and non-testing plan items. Inspect actual code and relevant call paths, not merely task completion claims.
+7. Classify findings into:
+   - **Missing or incomplete:** required functionality absent, partial, or unverified against the specified behavior.
+   - **Implementation drift:** plan claims completion but code contradicts the requirements, or architecture/behavior differs materially.
+   - **Explicitly prohibited or obsolete:** code violating an explicit requirement, deprecation, or confirmed removal decision.
+   - **Undocumented or uncertain:** implemented behavior not described in requirements, but not explicitly prohibited. Do **not** automatically recommend deletion; flag for clarification.
+8. For each actionable finding, record requirement/revision reference, expected behavior, observed implementation, exact file path and relevant line range where available, supporting evidence, dependency, and recommended source-code action. Distinguish confirmed facts from hypotheses. Do not invent line numbers.
+9. Return a structured assessment of additions, modifications, confirmed removals, drift, and uncertain items. Explicitly summarize multi-revision jumps when applicable. End with `STATUS: COMPLETE` only when the findings are sufficiently grounded; otherwise return `BLOCKED` or `FAILED` with missing evidence.
 
-Record the assessment step as `in_progress` with `todowrite`, call the `subagent` tool with `agent: explore` (read-only analysis) and the following prompt, and **immediately end your turn**.
+**Phase gate:** Do not begin writing until Phase 1's verified assessment is complete. Carry the entire relevant finding set into Phase 2's self-contained delegation prompt.
 
-> Read `./Requirements.md` to establish the absolute, authoritative functional baseline and ultimate source of truth for the project.
-> **IMPORTANT:** Parse the **Revision History** table at the end of `./Requirements.md`. Identify all revisions spanning from the current implementation baseline up to the target version (including any skipped or intermediate versions like `1.1.1` $\rightarrow$ `1.1.2`). Build a cumulative list of all required changes across these revisions.
-> 
-> Read `./Plan.md` to establish the active development baseline, explicitly ignoring Section 3 (Testing & Verification Status). Treat Requirements.md as a strict override if any contradictions exist between the Plan and the Requirements.
-> Check if `./Update.md` currently contains either stale placeholder text: "Update.md is stale — re-run /sdlc-update." (V1 form) or "Update.md is stale — re-run the sdlc-update skill." (V2 form). If either is present, ignore the current content of Update.md completely.
-> Review all local source code files, explicitly ignoring any files inside designated test directories defined in `./Testing Strategy.md`.
-> 
-> Perform a comprehensive multi-way gap assessment across the cumulative Requirements delta, the Plan, and the active codebase to identify:
-> 1. Required features from all target/intermediate revision specifications or plan that are missing, incomplete, or partially implemented in the source code.
-> 2. Implemented features currently in the source code that violate constraints or are explicitly omitted by Requirements.md (features to prune).
-> 3. Any functional discrepancies or "drift" where Plan.md claims a requirement is complete, but the actual code implementation falls short of the Requirements.md specification.
-> 
-> Return a clear structural breakdown of required updates and code to prune, including exact file paths and relevant line ranges, and conclude with `STATUS: COMPLETE`.
+## Phase 2: Generate or replace the update artifact
 
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Do NOT proceed to Phase 2 until Phase 1's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE` and the full technical gap summary.
+1. Mark Phase 2 `in_progress`. Delegate to `general`, embedding the verified Phase 1 assessment and the resolved update artifact path. Authorize modification of **only that artifact**.
+2. If the artifact does not exist, create it. If it exists, read it in full before regeneration. The update artifact is a current-state gap report and may be regenerated in full; reconcile still-relevant unresolved findings from the prior non-stale report, but do not preserve obsolete assertions or stale markers as current facts.
+3. Write the following structure, adapting headings only to established project conventions:
+   - **Summary:** current requirements target or unspecified version, implementation baseline, key gaps, and any documented skipped/intermediate revisions.
+   - **Missing or Incomplete Requirements:** actionable source additions or modifications with requirement references, evidence, file targets, and relevant line ranges.
+   - **Implemented but Non-Required: Features to Remove:** only explicitly prohibited or confirmed obsolete functionality, with exact targets, rationale, and authority. Put merely undocumented features in an **Uncertain / Requires Decision** subsection, not in the removal list.
+   - **Compliance Table:** map authoritative requirements and non-testing plan items to observed source status, evidence, and necessary action.
+   - **Dependencies and Decisions:** blockers, ordering constraints, and contradictions requiring clarification.
+   - **Immediate Next Steps:** ordered, discrete implementation work items suitable for `sdlc-implement`, including source targets and expected outcomes.
+4. **No testing work:** Exclude test coverage gaps, test additions/removals, test runner changes, and test-file modifications. If testing concerns are discovered incidentally, mention them only in the final conversational handoff to the appropriate testing workflow, not as implementation tasks in the artifact.
+5. Verify the saved document against Phase 1 findings. Confirm every actionable implementation gap is represented, removals have explicit authority, uncertainty is labeled, current evidence is accurate, and no non-artifact files changed.
+6. Return the artifact path, summary of actionable items and uncertain decisions, verification performed, and `STATUS: COMPLETE` only after the write is confirmed. Otherwise return `BLOCKED` or `FAILED` with diagnostics.
 
----
+**Final gate:** Mark Phase 2 complete only after the artifact is saved and verified. Do not start implementation automatically; report that the gap assessment is ready for the `sdlc-implement` workflow.
 
-## Phase 2 — Generate/Replace Update Artifact
+## Example
 
-Once Phase 1's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`, mark Phase 1 `completed` and Phase 2 `in_progress` in `todowrite`. Call the `subagent` tool with `agent: general`, **embedding the verified Phase 1 gap assessment findings directly into the prompt** (subagents start with fresh context), and **immediately end your turn**.
-
-> Verified Phase 1 Gap Assessment Findings:
-> "[Insert Full Phase 1 Gap Assessment Summary Here]"
-> 
-> Only modify `./Update.md` (do not modify source, config, or test files). Create `./Update.md` if it does not exist. If it does exist, completely overwrite and replace its entire contents.
-> Write the gap assessment results into the file using the following layout:
-> - A high-level Summary of the required alignment, explicitly calling out any multi-revision jumps processed (e.g., Target `1.1.2` including skipped `1.1.1` deltas).
-> - An explicit section detailing "Implemented but Non-Required: Features to Remove" (specifying file targets, line ranges, and rationale based on Requirements.md).
-> - A structured compliance table mapping out the codebase status against core functional specifications in Requirements.md and non-testing sections of Plan.md.
-> - A clear set of immediate Next Steps for implementation.
-> 
-> CRITICAL: Ensure no test-related work items or test suite gaps are written to this file. Confirm `./Update.md` has been written and verified, and conclude with `STATUS: COMPLETE`.
-
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Only after Phase 2's `<background-result kind="subagent">` returns `STATUS: COMPLETE` confirming `./Update.md` has been written should you mark Phase 2 `completed` in `todowrite` and report completion to the user.
+If requirements version `1.1.2` includes a change introduced in `1.1.1`, and the plan claims the feature is complete but source inspection shows the old behavior, record the cumulative revision context, expected versus actual behavior, and exact source target in the compliance table. If another existing feature is merely absent from the requirements, flag it as uncertain rather than instructing `sdlc-implement` to remove it.

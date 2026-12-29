@@ -1,88 +1,57 @@
 ---
 name: sdlc-implement
-description: Use this skill to orchestrate and execute source code updates based on the gaps identified in Update.md, verifying work item by item and conducting full suite validation.
+description: implement outstanding work items from the project's gap assessment and plan, verify each item, update completed plan checkboxes, and run integrated project-defined verification. Use when asked to implement planned SDLC changes.
 ---
 
 # Skill Instructions
 
-**Constraint:** Do not modify any markdown documentation files (`.md`), **with the sole exception of updating `./Plan.md` to mark completed items (`- [ ]` to `- [x]`)**. Do not modify, add, or delete any files inside designated test directories as defined in `./Testing Strategy.md`. Use the `todowrite` tool (requires `experimental.todo: true`) to manage high-level implementation tracking.
+**Purpose:** Implement the outstanding changes identified in the project's update/gap assessment, one work item at a time. Preserve the original three phases: implementation breakdown, sequential implementation with per-item verification and plan checkbox updates, and integrated retesting with the project's designated primary test suite.
 
-⚠️ **STRICT AGENT BOUNDARY & ORCHESTRATION RULES:**
-- You are acting SOLELY as an **orchestrator**. You must NOT perform direct work (file reading/analysis, code edits, or terminal execution) in the main interface.
-- All technical inspection, work breakdown analysis, file updates, and shell executions MUST be delegated via the `subagent` tool.
-- Call `subagent` with `agent` (`general`, or `explore` for read-only analysis), a short `description`, and a complete, self-contained `prompt`. Subagents start with fresh context, so restate every path, selection, prior finding, and constraint.
-- **HOW `subagent` WORKS IN OPENCODE V2 (NON-BLOCKING):** Calling `subagent` does **not** wait for the child to finish—it returns immediately with only a `sessionID`. The child's actual output arrives **only after you end your response turn**, delivered as a `<background-result kind="subagent">` message in a later turn.
-- **HARD ONE-`subagent`-PER-TURN RULE (OVERRIDES PARALLEL TOOL CALLING):** Invoke `subagent` **at most ONCE per assistant turn**. Immediately after calling `subagent`, **STOP and END YOUR RESPONSE TURN** (output at most a brief one-line status note and make zero additional tool calls). Do **NOT** call another `subagent`, advance to the next work item or phase, or mark the item `completed` until the `<background-result kind="subagent">` message arrives.
-- **PREMATURE-IDLE / BACKGROUND-SHELL GUARD:** OpenCode V2 sends `<background-result kind="subagent">` each time a child session goes idle, including while a long `shell` command runs in the background. Every subagent prompt MUST require ending its final report with `STATUS: COMPLETE` (or `STATUS: FAILED`). While any command is confirmed still running, do NOT advance or spawn another `subagent`; end your turn and wait for its completion result. If the child has finished all commands but its final deliverable or `STATUS:` marker is missing, treat the result as `STATUS: FAILED` and use the applicable repair loop rather than waiting for another command-completion result. If outstanding work cannot be determined, halt and report that uncertainty instead of advancing or assuming a follow-up will arrive.
-- V2 subagents cannot launch their own subagents (`experimental.subagent_depth` defaults to 1). All delegation happens from this orchestrator; a subagent that hits a blocker returns and you decide the next step.
-- **`todowrite` TURN DISCIPLINE:** `todowrite` is progress tracking only (requires `experimental.todo: true`); it does not dispatch work. Keep at most **one** item `in_progress` at any time. Never mark the newly dispatched item `completed` in its dispatch turn; mark it `completed` only after its verified final `<background-result kind="subagent">` arrives. You may complete a verified predecessor before dispatching the next item in the same result-handling turn.
+## Constraints and orchestration
 
-**EXECUTION POLICY:** 
-1. **AUTONOMOUS INITIATION:** Upon invocation of this skill, immediately begin Phase 1. Do NOT ask the user what to orchestrate or wait for additional input. The presence of `./Update.md` and `./Plan.md` in the workspace is your instruction to begin.
-2. **Delegation Mandatory:** Every phase—including Phase 1 analysis—must be recorded with `todowrite` and dispatched through the `subagent` tool (`agent: general`). Do not read or inspect project files directly as the orchestrator.
-3. **Sequential Work Loop:** Code updates in Phase 2 must be performed strictly **one work item per turn**. Dispatch one `subagent`, end your turn immediately, and wait for its final `<background-result kind="subagent">` (`STATUS: COMPLETE`) confirming implementation, manual verification, and `./Plan.md` checkbox update before dispatching the next work item.
+- **Primary agent is an orchestrator only.** Delegate reading, code analysis, file edits, and shell execution using `subagent`. Use `general` for implementation and verification, and `explore` for bounded read-only analysis. `todowrite` tracks progress only; it never dispatches work. If unavailable, maintain a conversational checklist. Keep at most one dependent top-level work item `in_progress`.
+- **Autonomous start:** Begin Phase 1 upon invocation without asking what to implement, provided the required project documentation can be resolved. Ask only when essential documents or decisions are missing, contradictory, or unsafe.
+- **Subagent prompt contract:** Supply objective, resolved document paths, relevant findings, selected work item, scope, prohibitions, test commands/requirements, and completion criteria. Children start with independent context; never assume they remember previous phases. Require `STATUS: COMPLETE`, `STATUS: BLOCKED`, or `STATUS: FAILED`, with files changed, diff review, verification evidence, remaining work, and next action. Do not advance on dispatch acknowledgements, idle events, or incomplete background work. Use OpenCode 2.7.0's actual completion behavior rather than hardcoded session-ID or turn-boundary assumptions.
+- **Sequential dependencies:** Dispatch one top-level work item at a time. Wait for implementation, relevant verification, and plan checkbox confirmation before starting the next. Optional nested delegation is allowed only for bounded useful read-only investigation, subject to configured depth (target 2). The parent owns completion; do not duplicate work or run dependent edits concurrently.
+- **Documentation discovery:** Read applicable `AGENTS.md` instructions for mapped paths and conventions first. Otherwise locate `Requirements.md`, `Plan.md`, `Update.md`, and `Testing Strategy.md` by conventional names, then inspect equivalent documents. Confirm the document's actual purpose before using it. If multiple plausible files conflict, or a required instruction is unavailable, return `STATUS: BLOCKED` and ask rather than inventing requirements or test commands. Requirements govern behavior, the plan governs work tracking, the update artifact governs outstanding implementation gaps, and the testing strategy governs test methods, directories, commands, isolation, and timeouts.
+- **Modification boundary:** Do not modify any Markdown documentation except **the resolved `Plan.md` solely to change the matching verified task checkbox from `- [ ]` to `- [x]`**. Do not modify, add, or delete test files or test configurations, including project-defined test directories. Modify only source files necessary for the selected work item. Preserve unrelated user changes. If requirements or source defects imply a documentation or test change, report a handoff instead of making it here.
+- **Repair budget:** Allow at most **three unsuccessful targeted repair attempts per work item**, including attempts across delegated sessions and Phase 3 repairs of that work. Record the observed failure, proposed cause, correction, and verification result. Do not reset the counter when changing subagents or phases. Stop early on an unproductive blocker; after three unsuccessful attempts, return `STATUS: FAILED` with diagnostics and request explicit authorization before further repairs. Ordinary initial verification without a correction is not a repair attempt.
+- **Execution safety:** Follow the testing strategy's environment isolation, destructive-operation gates, sandbox synchronization, scratch artifact locations, and cleanup rules. Do not bypass tool permissions. Use documented commands and suitable finite timeouts; OpenCode 2.7.0 defaults finite Code Mode shell calls to ten minutes. Persistent servers may run only when required by the project strategy and must be cleaned up as specified. Never treat an unfinished command as a pass.
 
----
+## Phase 1: Implementation breakdown analysis
 
-## Phase 1 — Implementation Breakdown Analysis
+1. Record Phase 1 in progress and delegate to `general` (or `explore` for wholly read-only analysis). Wait for its verified report.
+2. Resolve and read the requirements, active plan, testing strategy, and update/gap assessment. If the update artifact is missing or stale, return `STATUS: BLOCKED` rather than implementing guessed work.
+3. Extract required additions, modifications, and removals from the update artifact. Reconcile each with authoritative requirements and outstanding tasks in the plan; flag contradictions rather than silently changing requirements.
+4. Produce a **numbered, ordered work-item list** containing: requirement/gap reference, corresponding plan checkbox, target files or modules, intended behavior, dependencies, and relevant verification from the testing strategy. Do not write this list to a new Markdown file; maintain it in orchestrator state.
+5. Return `STATUS: COMPLETE` with the list, or `BLOCKED` with precise missing decisions. Advance only when the list is complete and consistent.
 
-Upon skill invocation, immediately record the implementation breakdown step as `in_progress` with `todowrite`, call the `subagent` tool with `agent: general`, and **immediately end your turn**.
+## Phase 2: Sequential implementation and per-item verification
 
-Instruct the `general` subagent to:
-1. Read `./Requirements.md`, `./Plan.md`, and `./Testing Strategy.md` to establish complete technical context.
-2. Read `./Update.md` to extract all required code updates, additions, modifications, and features targeted for removal.
-3. Compare `Update.md` against `./Plan.md` to map out discrete, ordered logical units of work matching the tasks in `./Plan.md`.
-4. Return a clear, numbered sequence of Work Items to the orchestrator, ending with `STATUS: COMPLETE`.
+For **each** work item from Phase 1, in order:
 
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Do NOT proceed to Phase 2 until `<background-result kind="subagent">` arrives with `STATUS: COMPLETE` and the ordered list of Work Items. Maintain this list within the orchestrator's execution loop state; do not write it to an external file.
+1. Mark only that work item `in_progress`; leave remaining items pending. Delegate exactly that item to `general`, supplying the complete task and prior context. Do not start the next until this item is verified.
+2. **Implement:** Apply the specified source addition, modification, or removal in the relevant files. Respect requirements and the authorized file scope. Do not edit test files or documentation except the plan checkbox after successful verification.
+3. **Inspect changes:** Run the applicable syntax/static checks defined by the project where available, and inspect `git diff` for the exact intended changes and unintended modifications. Do not claim success on a clean exit code alone when behavior remains unverified.
+4. **Per-item dynamic/manual verification:** Perform the manual or dynamic verification specified by the project's testing strategy for the changed behavior, including environment isolation and state capture when required. If the strategy prescribes a different verification method or manual interaction is inapplicable, perform its designated alternative and record that decision. Do not invent interactive runners, fixed commands, or project-specific frameworks.
+5. **Repair if needed:** Diagnose failures, make a targeted source-only correction, and repeat the relevant checks within the shared three-attempt budget. Do not alter tests, configuration, or scripts to hide an application defect. Return `BLOCKED` for missing authorization or environmental limitations, and `FAILED` if the repair budget is exhausted.
+6. **Mark plan complete:** Only after the item's required verification passes, update the corresponding checkbox in the resolved plan from `- [ ]` to `- [x]`. Preserve all other plan content, task wording, and checkbox states. If the checkbox is absent or ambiguous, return `BLOCKED` rather than editing the wrong task.
+7. **Report:** Return `STATUS: COMPLETE` with files changed, verification commands and results, diff summary, and the exact checkbox marked. The orchestrator checks the report before marking the item completed and dispatching the next.
 
----
+**Phase gate:** Do not begin Phase 3 until every planned work item is verified and its corresponding plan checkbox is updated. These checkmarks are provisional until integrated verification passes; Phase 3 may reopen affected items if a combined defect invalidates them. A blocked or failed item stops advancement and is reported accurately.
 
-## Phase 2 — Sequential Implementation & Per-Item Verification Loop
+## Phase 3: Integrated retesting and primary automated suite
 
-Once Phase 1's `<background-result kind="subagent">` arrives, mark Phase 1 `completed` in `todowrite` and execute each Work Item **strictly one per turn**: mark only the current Work Item `in_progress` (remaining Work Items stay `pending`), dispatch **one** `subagent` (`agent: general`), and **immediately end your turn**.
+1. Record integrated verification in progress and delegate to `general`, carrying forward the complete list of implemented items and files changed.
+2. Re-read the resolved testing strategy. Extract required environments, special-case safety gates, session runners, manual/dynamic procedures, primary test suite command, and any documented timeout extensions.
+3. **Isolation and state synchronization:** Where the strategy requires a sandbox, set it up and run mandatory safety checks. Copy current source into the sandbox before testing. If verification fails, apply corrections only in the active working repository, then resynchronize before retrying. Store logs/captures in approved temporary locations; do not copy generated binaries or runtime configs back to the repository.
+4. **Integrated dynamic retest:** Exercise the combined changes using the project-defined manual/dynamic procedures where applicable. Confirm expected behavior, correct input handling, and no observed regressions. If manual testing is not applicable, document the strategy-defined alternative. Stop before dependent verification when a prerequisite fails.
+5. **Primary automated suite:** Run the **primary** test command designated by the testing strategy, not an unrelated release-only, exhaustive, or full-regression suite. Use a finite timeout appropriate to its documented runtime, await full output and exit status, and record all failures. Do not use ad hoc replacement commands when a canonical command is provided.
+6. **Reconcile plan completion on integrated failure:** If integrated verification exposes a defect, identify the specific work items whose completed checkboxes are no longer supported. Reopen only their matching `Plan.md` checkboxes from `- [x]` to `- [ ]` after confirming the mapping, leaving unrelated completed tasks and all other plan content untouched. Record the reason and affected items. If the mapping is ambiguous, return `STATUS: BLOCKED` rather than altering the wrong checkbox. A failed integrated run must never leave a known-invalid work item marked complete.
+7. **Integrated repair and re-verification:** Make targeted source-only repairs, rerun affected per-item checks and the integrated verification gates, and enforce each affected work item's remaining three-attempt budget across phases and subagents. Never modify test files, test configurations, or verification scripts merely to make the run pass. Recheck an affected `Plan.md` checkbox from `- [ ]` to `- [x]` only after the repaired item and all applicable integrated checks pass. On unresolved failure, leave affected items unchecked and report diagnostics. Report test-suite or documentation changes as handoffs to the appropriate SDLC workflow.
+8. **Cleanup:** Stop temporary interactive sessions and application processes according to the strategy; preserve approved diagnostic artifacts only.
+9. **Final report:** Return `STATUS: COMPLETE` only when all project-required integrated and primary automated checks pass and no required work remains unverified. Include work items, files modified, plan checkboxes updated, commands and outcomes, manual/dynamic evidence or applicability, outstanding handoffs, and cleanup status. Otherwise return `BLOCKED` or `FAILED` with exact diagnostics and remaining repair budget.
 
-**Constraint:** Never dispatch more than one Work Item in the same turn. Wait for `<background-result kind="subagent">` with `STATUS: COMPLETE`, verification output, and a written summary of changes before marking the item `completed` and dispatching the next Work Item.
+## Example
 
-Each `subagent` prompt for a Work Item must instruct the `general` subagent to perform the following sequence:
-
-1. **Execute Code Update:**
-   - Apply the specific target feature addition, modification, or removal instructions across source files (referencing line ranges if available from `Update.md`).
-   - Enforce the explicit constraint: Do not modify markdown files (except marking `./Plan.md`) or any testing environment paths.
-2. **Per-Item Manual Dynamic Verification:**
-   - Immediately perform manual dynamic verification specifically targeting the item's changes.
-   - Read the **Manual Dynamic Testing** section of `./Testing Strategy.md` to extract mandatory testing constraints, execution environments, sandbox/isolation protocols, and interaction procedures.
-   - **Foreground Shell Timeout Rule:** For build and verification commands run via `shell`, do NOT set `background: true` (unless starting an application/server process explicitly required by `./Testing Strategy.md`, which must be terminated before finishing), and pass an explicit foreground `timeout: 600000` (10 minutes) so commands do not auto-background at the 2-minute default.
-3. **Mark Complete in `./Plan.md`:**
-   - Upon successful manual dynamic verification, update `./Plan.md` by changing the corresponding task checkbox from `- [ ]` to `- [x]`, and conclude your report with `STATUS: COMPLETE` (or `STATUS: FAILED` with full error details if unverified).
-
-**REALLOCATION LOOP:** If the `general` subagent returns `STATUS: FAILED` or fails to update/verify a component cleanly, supply the specific compilation or logical failure in a new single `subagent` call, **end your turn immediately**, and wait for its `<background-result kind="subagent">` (`STATUS: COMPLETE`) before moving to the next item in `./Plan.md`.
-
-**WAIT (END TURN):** End your turn after every single Work Item `subagent` dispatch. Do NOT begin Phase 3 until every Work Item from Phase 1 has returned `STATUS: COMPLETE` and been marked off in `./Plan.md`.
-
----
-
-## Phase 3 — Integrated Retesting & Automated Test Suite Validation
-
-Once all individual Work Items from Phase 2 are marked `completed`, record the Phase 3 validation step as `in_progress` with `todowrite`, call the `subagent` tool with `agent: general`, and **immediately end your turn**.
-
-The orchestrator must instruct the `general` subagent to read `./Testing Strategy.md` to extract mandatory testing constraints, execution environments, session logging/capture patterns, special sandbox/isolation protocols, interactive verification lifecycles, and the designated test suite execution command.
-
-Instruct the `general` subagent to execute the complete verification lifecycle according to the procedures outlined in `./Testing Strategy.md`, enforcing the following rules as clear, explicit constraints in the prompt:
-
-- **CRITICAL — Environment Isolation & Safety Gates:** Parse `./Testing Strategy.md` for any "Special Case" testing requirements or destructive workflows. Set up the specified isolation environment (such as a temporary sandbox directory) and execute mandatory validation gates before launching the execution session if required.
-- **STATE SYNCHRONIZATION POLICY:**
-  1. **Pre-Test Sync:** Copy fresh, edited source files from the active working repository into the sandbox environment.
-  2. **Post-Failure Sync:** If verification fails, apply code fixes directly to the **active working repository**, *not* inline inside the sandbox.
-- **DUAL VERIFICATION EXECUTION:**
-  1. **Full Manual Dynamic Retest:** Execute end-to-end manual dynamic testing across all integrated changes using session runner procedures specified in `./Testing Strategy.md` to confirm overall system stability.
-  2. **Automated Test Suite Run:** Execute the primary test suite execution command designated by `./Testing Strategy.md` via `shell` in the foreground: NEVER set `background: true` on the test runner, and pass `timeout: 600000` (10 minutes, or higher if `./Testing Strategy.md` specifies a longer runtime) so OpenCode V2 does not auto-background the test run at 2 minutes. Do not substitute a longer or stricter suite for it — release-only, exhaustive, and full-regression suites are out of scope for this step. Wait for the full test runner output and exit code to ensure all pre-existing and new tests pass cleanly.
-- **Scratch Artifacts:** State captures, execution logs, and output dumps must be written strictly to scratch/temporary locations (e.g., `/tmp/`).
-- **Session Cleanup:** The application instance or interactive test session must be explicitly terminated and cleaned up once final verification states are captured.
-- **INLINE ERROR REPAIR:** If manual dynamic retesting or automated unit testing reveals failures during execution, apply necessary fixes directly to the source code files and repeat the verification loop until all manual dynamic captures and automated test runs confirm stable, intended behavior, then conclude with `STATUS: COMPLETE` (or `STATUS: FAILED` if unresolved).
-
-**WAIT (END TURN):** End your turn immediately after calling `subagent`. When `<background-result kind="subagent">` arrives (and only once all commands have finished and `STATUS:` is present):
-- Verify that specific feature changes, success states, or outputs expected from `Update.md` requirements are visible in captured application states.
-- Confirm that the application handles input correctly, processes dynamic workflows as expected, and that all automated unit tests pass.
-- **CRITICAL:** Fixes for any behavioral bugs, execution errors, or functional flaws discovered here must be applied strictly to the source code. Never modify automated test files, test configurations, or paper over issues by adjusting interactive execution scripts.
-- If dynamic testing or unit tests reveal failures or `STATUS: FAILED`, record a follow-up repair item as `in_progress` with `todowrite`, dispatch **one** new `subagent` call (`agent: general`) to repair the source code, and **end your turn immediately**. Repeat Phase 3 one turn at a time until `<background-result kind="subagent">` confirms `STATUS: COMPLETE` with all verification checks passing, then mark the final `todowrite` item `completed`.
+If `Update.md` identifies two outstanding features mapped to two unchecked tasks in `Plan.md`, implement and verify the first, check only its matching task, then repeat for the second. Run the integrated verification and primary suite from `Testing Strategy.md` after both succeed. If the second item fails three targeted repair attempts, stop without checking it or starting Phase 3. If both individual items pass but integrated verification exposes a defect involving the first, reopen only that item's checkbox, repair within its remaining budget, and check it again only after all applicable verification passes.
