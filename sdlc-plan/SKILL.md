@@ -1,83 +1,61 @@
 ---
 name: sdlc-plan
-description: Use this skill to perform a gap analysis between Requirements.md, the current codebase, and existing Plan.md tasks, then generate a clean Plan.md.
+description: reconcile project requirements, revision history, existing plan tasks, source implementation, and testing strategy to generate a current actionable development plan. Use when asked to create or refresh an SDLC implementation plan.
 ---
 
 # Skill Instructions
 
-**Constraint:** Do not modify any source code files, configuration files, or files inside designated test directories defined in `./Testing Strategy.md`. Only modify `./Plan.md`. Use the `todowrite` tool (requires `experimental.todo: true`) to track the planning lifecycle.
+**Purpose:** Produce a clean, actionable plan for outstanding work, including workflow-aligned testing. Preserve the two-phase process: (1) revision and gap analysis, (2) regenerate the plan using verified findings. Prune completed and obsolete tasks while retaining still-relevant decisions and unresolved work.
 
-⚠️ **STRICT AGENT BOUNDARY & ORCHESTRATION RULES:**
-- You are acting SOLELY as an **orchestrator**. You must NOT perform direct work (file edits, code analysis, or terminal execution) in the main interface.
-- All technical inspection, file updates, and shell executions MUST be delegated via the `subagent` tool.
-- Call `subagent` with `agent` (`general`, or `explore` for read-only analysis), a short `description`, and a complete, self-contained `prompt`. Subagents start with fresh context, so restate every path, selection, prior finding, and constraint.
-- **HOW `subagent` WORKS IN OPENCODE V2 (NON-BLOCKING):** Calling `subagent` does **not** wait for the child to finish—it returns immediately with only a `sessionID`. The child's actual output arrives **only after you end your response turn**, delivered as a `<background-result kind="subagent">` message in a later turn.
-- **HARD ONE-`subagent`-PER-TURN RULE (OVERRIDES PARALLEL TOOL CALLING):** Invoke `subagent` **at most ONCE per assistant turn**. Immediately after calling `subagent`, **STOP and END YOUR RESPONSE TURN** (output at most a brief one-line status note and make zero additional tool calls). Do **NOT** call another `subagent`, advance to Phase 2, or mark the item `completed` until the `<background-result kind="subagent">` message arrives.
-- **PREMATURE-IDLE GUARD:** Every subagent prompt MUST require ending its final report with `STATUS: COMPLETE`. When `<background-result kind="subagent">` arrives, verify that the complete deliverable and `STATUS: COMPLETE` are present before advancing; if work is still running in the background, end your turn again and wait for the follow-up `<background-result kind="subagent">`.
-- V2 subagents cannot launch their own subagents (`experimental.subagent_depth` defaults to 1). All delegation happens from this orchestrator; a subagent that hits a blocker returns and you decide the next step.
-- **`todowrite` TURN DISCIPLINE:** `todowrite` is progress tracking only (requires `experimental.todo: true`); it does not dispatch work. Keep at most **one** item `in_progress` at any time. Never mark the newly dispatched item `completed` in its dispatch turn; mark it `completed` only after its verified final `<background-result kind="subagent">` arrives. You may complete a verified predecessor before dispatching the next item in the same result-handling turn.
+## Shared orchestration and safety contract
 
-**EXECUTION POLICY:** Perform steps strictly in sequence across separate turns. Dispatch Phase 1, end your turn immediately, and do not dispatch Phase 2 until Phase 1's `<background-result kind="subagent">` has returned with `STATUS: COMPLETE`.
+- **Orchestrator only:** The primary agent coordinates, tracks progress, asks necessary questions, and reviews results. It must not directly inspect project files, edit files, or execute shell commands. Delegate read-only analysis to `explore` and authorized document writing to `general` using `subagent`. `todowrite` tracks phases, not delegation; if unavailable, maintain a conversational checklist. Keep at most one dependent top-level phase in progress.
+- **Subagent prompt:** Provide the task objective, resolved paths, prior findings, modification scope, project constraints, expected output, and completion criteria. Subagents do not inherit the entire conversation. Require `STATUS: COMPLETE`, `STATUS: BLOCKED`, or `STATUS: FAILED`, with evidence, files examined/modified, verification, unresolved questions, and next action. Do not advance on dispatch acknowledgements, idle events, or unfinished background work. Follow the actual OpenCode 2.7.0 subagent lifecycle, not fixed session-ID or turn-boundary assumptions.
+- **Optional nested delegation:** A delegated agent may use a bounded read-only `explore` investigation when useful and permitted by the configured depth (target 2). Do not parallelize dependent phases or delegate the same analysis redundantly. The parent remains accountable for its results.
+- **Documentation discovery:** Read applicable `AGENTS.md` instructions first for explicit paths and conventions. Otherwise find `Requirements.md`, `Plan.md`, and `Testing Strategy.md` by conventional names, then inspect equivalent documents. Confirm the document's actual purpose. Requirements are the functional authority; the testing strategy governs test layers, locations, canonical workflows, commands, and consolidation rules. If required documents conflict or cannot be identified confidently, return `BLOCKED` and request clarification. Do not invent version numbers or testing methods.
+- **Modification scope:** Only create or update the resolved plan document. Never modify source, configuration, requirements, testing strategy, or test files in this skill. Read-only inspection of test files is allowed when needed to assess coverage and consolidation. Preserve unrelated user changes.
+- **Execution safety:** Respect project-defined isolation and permission gates. A successful tool dispatch does not establish task completion. If a correctable document-generation or validation failure occurs, diagnose and retry with a targeted change; stop after three unsuccessful repair attempts per work item, including across delegated agents, unless the user explicitly authorizes more. Stop earlier on an unproductive blocker.
 
----
+## Phase 1: Revision, codebase, testing strategy, and existing plan analysis
 
-## Phase 1 — Revision & Gap Analysis
+1. Mark analysis `in_progress`, delegate to `explore`, and wait for a verified final report.
+2. Resolve and read the requirements and testing strategy, and the existing plan if present. Extract the current target version from the requirements' revision history **when available**. If the revision history is absent, use an explicitly documented version elsewhere or mark the version unspecified; never fabricate one.
+3. Compare the baseline version in the existing plan with the target version. Identify skipped/intermediate revisions and compile their cumulative functional, structural, and architectural changes when the history supports it. Flag ambiguous or missing revision evidence instead of guessing.
+4. Review the current source implementation against the cumulative requirements. Exclude designated test directories from implementation-gap assessment, but inspect relevant existing tests separately for planning test work. Cite concrete file paths and relevant lines where available.
+5. Reconcile **every existing plan action item, checklist task, and bug reference** against the code and current requirements. Classify each as:
+   - **Resolved:** confirmed implemented and verified to the degree supported by evidence; remove from the active task list.
+   - **Obsolete:** superseded or explicitly removed from authoritative requirements; remove from active tasks with a reason.
+   - **Outstanding:** still missing, incomplete, unverified, or newly required; retain as actionable work.
+   - **Uncertain:** insufficient evidence or contradictory requirements; flag for clarification, not silent deletion.
+6. Preserve relevant engineering decisions, dependencies, constraints, and unresolved questions needed for current work; do not carry forward historical drift notes or completed checkboxes merely as active tasks.
+7. Plan testing from the project's testing strategy. Prefer extending existing canonical workflow tests when its consolidation/anti-redundancy guidance supports that approach; identify fragmented, overlapping, or default-only tests that need consolidation. Propose new tests when behavior represents a distinct workflow or isolated edge case requiring separate coverage. Do not hardcode a framework or test command.
+8. If the strategy specifies settings-to-frontend verification, plan tests that set and save a **custom value** and verify the value in the target UI rather than merely checking defaults. Treat settings pages, browser workflows, and configuration persistence as project-specific patterns, not universal requirements.
+9. Return a structured report: target version or unspecified status, revision jumps, resolved/obsolete items to prune with evidence, outstanding/new work, uncertain decisions, relevant engineering constraints, and workflow-aligned testing/consolidation tasks. End with `STATUS: COMPLETE` only when the findings are coherent and supported.
 
-Record the analysis step as `in_progress` with `todowrite`, call the `subagent` tool with `agent: explore` (read-only analysis) and the following prompt, and **immediately end your turn**.
+**Phase gate:** Do not begin writing until Phase 1's analysis has returned and unresolved material contradictions are addressed. Pass the full verified analysis into the Phase 2 prompt.
 
-> Read `./Requirements.md` as the authoritative functional baseline, and read `./Testing Strategy.md` to understand the project's designated test directories, testing layers, canonical workflow tests, and test consolidation/anti-redundancy rules.
-> 
-> **REVISION HISTORY ANALYSIS:**
-> Parse the **Revision History** table/section at the end of `./Requirements.md`. 
-> 1. Identify the current target version from the latest entry in the Revision History.
-> 2. Read the current version heading and active tasks in `./Plan.md` (if it exists). 
-> 3. Identify any intermediate or skipped revisions between the baseline version in `Plan.md` and the target version in `Requirements.md` (e.g., jumping from `1.1.0` directly to `1.1.2`, skipping `1.1.1`).
-> 4. Compile a cumulative list of all functional, structural, and architectural changes across all intermediate revisions leading up to the target version.
-> 
-> **CODEBASE, TESTING STRATEGY & EXISTING PLAN RECONCILIATION:**
-> Review all source code files (excluding designated test directories defined in `./Testing Strategy.md`) to compare current codebase state against both `./Requirements.md` AND existing items in `./Plan.md`.
-> - Check every action item, checklist task, and bug noted in the old `./Plan.md` directly against current source files.
-> - **Flag for Exclusion:** Flag any task, bug, or requirement that has already been implemented/resolved in the code, or removed from `./Requirements.md`, so it is excluded during file generation.
-> - **Flag for Retention:** Retain ONLY genuinely outstanding gaps, unverified code, structural drift, or new requirements from `Requirements.md`.
-> - **Workflow-Aligned Test Planning:** When assessing testing and verification requirements for the target version (for Section 3 of `./Plan.md`), map new or changed behaviors onto the **existing workflow tests** documented in `./Testing Strategy.md` wherever possible, and identify any redundant, fragmented, or default-only tests in affected test files that should be consolidated per `./Testing Strategy.md`.
-> 
-> Return a clear summary of findings:
-> 1. List of items from old `Plan.md` confirmed RESOLVED or OBSOLETE (to be pruned).
-> 2. List of remaining/new work strictly required for target version.
-> 3. Workflow-aligned testing and consolidation tasks for Section 3 of `Plan.md`.
-> 4. Explicit notes on any multi-revision jump context.
-> 
-> Conclude your summary with `STATUS: COMPLETE`.
+## Phase 2: Generate or reconcile the plan artifact
 
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Do NOT proceed to Phase 2 until Phase 1's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE` and the full analysis summary.
+1. Mark Phase 2 `in_progress` and delegate to `general`, supplying the complete Phase 1 report, resolved plan path, and explicit restriction to modify **only** that plan.
+2. If the plan does not exist, create it. If it exists, read it in full before regeneration. Regenerate a clean **current-work** plan, intentionally pruning verified resolved and obsolete active tasks while preserving relevant unresolved items, decisions, dependencies, and project-specific sections. Do not overwrite uncertain work without clarification.
+3. Use the established plan layout where applicable, with these sections:
+   - **Header:** `Version [Target Version]` when a target version is established; otherwise label the version as unspecified without inventing one.
+   - **Revision Jump Context:** list intermediate versions and primary changes when applicable.
+   - **Section 1: Current State Assessment:** requirements-to-code verification table, outstanding functional/structural drift, and evidence.
+   - **Section 2: Core Engineering Decisions or Filename Consistency:** applicable architectural and naming decisions; retain established relevant decisions.
+   - **Section 3: Testing & Verification Status:** unchecked `- [ ]` tasks for outstanding/new work, grouped by the test layers and workflows actually defined by the testing strategy (for example unit, integration, E2E, and manual only when applicable).
+   - **Section 4: Exit Codes:** include when relevant to the project; otherwise mark not applicable or follow the established plan convention.
+   - **Section 5: Security:** relevant security work and constraints.
+   - **Section 6: Dependencies:** blockers and ordering constraints.
+   - **Section 7: Non-Functional Requirements:** applicable performance, accessibility, reliability, or other project-defined requirements.
+4. **Existing workflows first:** When the testing strategy defines canonical workflow tests, frame Section 3 tasks as extensions or consolidations of those tests where appropriate. Add a separate test only for a genuinely distinct workflow or isolated edge case. Include testing-strategy inventory/count synchronization tasks when changes would affect its canonical test list, but do **not** modify that strategy here.
+5. **Settings verification when applicable:** For projects with configurable settings and a documented settings-to-frontend testing rule, specify saving a nondefault custom setting and verifying it in the target frontend behavior. Do not impose this workflow on projects without such settings.
+6. **Inventory and consolidation:** Include unchecked tasks to consolidate redundant or single-property tests in affected files and update canonical test descriptions/counts when required by the testing strategy. Do not guess exact counts.
+7. Review the complete generated plan against Phase 1 findings. Confirm every outstanding requirement is represented, resolved/obsolete active tasks were pruned with justification, existing relevant decisions remain, uncertain items are identified, and no non-plan files changed.
+8. Return the plan path, version context, summary of retained/pruned/new work, testing tasks, verification performed, and `STATUS: COMPLETE` only after the file is written and checked. Otherwise return `BLOCKED` or `FAILED` with specifics.
 
----
+**Final gate:** Mark Phase 2 complete and report success only after the saved plan has been verified. Do not claim completion for a draft that was not written.
 
-## Phase 2 — Generate/Replace Plan Artifact
+## Example
 
-Once Phase 1's `<background-result kind="subagent">` arrives with `STATUS: COMPLETE`, mark Phase 1 `completed` and Phase 2 `in_progress` in `todowrite`. Call the `subagent` tool with `agent: general`, **embedding the verified Phase 1 findings directly into the prompt** (subagents start with fresh context), and **immediately end your turn**.
-
-> Verified Phase 1 Revision & Gap Analysis Findings:
-> "[Insert Full Phase 1 Summary Here]"
-> 
-> Only modify `./Plan.md` (do not modify source, config, or test files). Create `./Plan.md` if it does not exist. If it exists, completely overwrite and replace its contents.
-> 
-> ⚠️ **PRUNING & REPLACEMENT RULE:** The file generation step prunes completed and obsolete items by completely replacing `Plan.md` with a fresh build containing ONLY active, outstanding tasks and current state assessments. Do NOT carry forward resolved tasks or historical drift notes.
-> 
-> Structure `./Plan.md` as follows:
-> - **Header Tag:** `**Version [Target Version]**`
-> - **Revision Jump Context (If applicable):** If intermediate revisions were jumped (e.g., `1.1.0` → `1.1.2`), include a sub-section explicitly listing all intermediate versions processed during this planning cycle and their primary changes.
-> - **Section 1: Current State Assessment** (Verification table and remaining structural/functional drift breakdown).
-> - **Section 2: Core Engineering Decisions or Filename Consistency** (Architectural alignment for all target changes).
-> - **Section 3: Testing & Verification Status** (Unit, Integration, E2E, and Manual Checklists for remaining/new work using `- [ ]` checkboxes).
->   - **Extend Existing Workflows First:** Frame test tasks around extending the existing workflow tests defined in `./Testing Strategy.md` rather than creating a separate standalone test per requirement bullet. Propose a new test only when a feature introduces a genuinely distinct workflow or isolated edge case.
->   - **Settings → Frontend Verification:** For any new or modified configurable setting, specify testing it by setting a custom value on the settings page and verifying that value on the frontend — never by checking default values on the homepage.
->   - **Consolidation & Inventory Sync:** Include `- [ ]` tasks to merge any redundant or single-property tests in the affected test files and to update the canonical test list and enumerated counts in `./Testing Strategy.md`.
-> - **Section 4: Exit Codes**
-> - **Section 5: Security**
-> - **Section 6: Dependencies**
-> - **Section 7: Non-Functional Requirements**
-> 
-> Confirm `./Plan.md` has been written and verified, and conclude with `STATUS: COMPLETE`.
-
-**WAIT (END TURN):** End your response immediately after calling `subagent`. Only after Phase 2's `<background-result kind="subagent">` returns `STATUS: COMPLETE` confirming `./Plan.md` has been written should you mark Phase 2 `completed` in `todowrite` and report completion to the user.
+If a plan for version `1.1.0` has two tasks already implemented and requirements now specify `1.1.2` with an intermediate `1.1.1` change, identify the cumulative revision delta, prune the two verified completed tasks, retain unresolved decisions, and create only outstanding implementation and project-defined verification checkboxes in the refreshed plan.

@@ -1,56 +1,95 @@
 # Coding Rules & Execution Guardrails (OpenCode)
 
-## CRITICAL EXECUTION POLICY: Terminal & Tool Loops
+This is a **project-customizable example**, not a mandatory dependency for the SDLC skills. Keep the documentation mappings and development commands appropriate to the project. The skills themselves remain framework-independent.
 
-1. **Strict Command Deduplication:**
-   - NEVER execute the exact same shell command twice in a row.
-   - If a `shell` command returns output (stdout or stderr), you MUST analyze the output text before taking your next action.
-   - You may only re-run a previously failed or executed command if you have modified its flags, arguments, or underlying files based on the output.
+## Project documentation mapping
 
-2. **Acknowledge Output & State Transitions:**
-   - After any `shell` command execution, your immediate next step must be to assess the state:
-     - **Command succeeded?** Proceed to the next logical step in the task.
-     - **Command failed / error thrown?** Diagnose the error and attempt a fix or alternative command. Do NOT blindly re-run the failed command.
-     - **Command hung / timed out?** Terminate the process and attempt a non-blocking or targeted alternative.
+The paths below are conventional examples. Change them to the project's actual locations. If a mapping is absent, SDLC skills look for the conventional filename and then an equivalent document; they ask if multiple candidates conflict.
 
-3. **Disallowed Command Hallucinations & Tool Rules:**
-   - NEVER attempt to run `todowrite`, `subagent`, `skill`, or `opencode` as `shell` commands.
-   - `todowrite` is an internal OpenCode tool, NOT a CLI executable. It only exists when `experimental.todo` is `true` in `opencode.json`.
-   - If you need to manage task items or step tracking, call the native `todowrite` tool directly (when enabled). V2 has no `task` or `todoread` tool; delegation uses `subagent`.
-   - Do NOT assume interactive session runners or terminal tools (such as `tmux`) are globally required unless specified in the project's `./Testing Strategy.md`. Parse interactive runner protocols directly from `./Testing Strategy.md`.
+| Purpose | Example project path |
+| --- | --- |
+| Functional requirements | `./Requirements.md` |
+| Testing strategy and commands | `./Testing Strategy.md` |
+| Development plan | `./Plan.md` |
+| Implementation gap assessment | `./Update.md` |
+| Bug tracker | `./Bugs.md` |
 
-4. **Sequential Subagent Turn Boundaries & Foreground Test Timeouts (OpenCode V2):**
-   - In OpenCode V2, `subagent` is non-blocking: calling it returns only a `sessionID`, and the child's output arrives as a `<background-result kind="subagent">` message **only after you end your response turn**.
-   - When steps are sequential or dependent, invoke `subagent` **at most ONCE per turn**, then **end your turn immediately** without calling additional tools or marking the `todowrite` item `completed` until the final `<background-result kind="subagent">` arrives.
-   - Because OpenCode V2 emits `<background-result kind="subagent">` each time a child goes idle (including when a `shell` command exceeds the 120s default timeout and moves to the background), always pass an explicit foreground `timeout` on test/verification `shell` calls (e.g., `timeout: 600000` for targeted/primary suites, `timeout: 1200000` for full/E2E suites; never `background: true`), and verify the child actually completed all commands before advancing to the next step.
+- `Requirements.md` is authoritative for expected functionality.
+- `Testing Strategy.md` defines test directories, targeted/primary/full commands, isolation, mocks, canonical workflows, timeouts, and any manual/dynamic verification procedure.
+- `Plan.md` tracks outstanding implementation and testing work.
+- `Update.md` contains implementation gaps, not test coverage tasks.
+- `Bugs.md` tracks reported and resolved defects.
+- Do not invent missing requirements, testing commands, or version numbers. Ask when necessary.
 
----
+## Branching and publication conventions
 
-## FILE EDIT POLICY: Match Anchors & Edits
+- Default permitted working branch prefixes: `feature/` and `bugfix/`.
+- Protected branches: `main`, `develop`, and the repository's resolved default branch. Add other project-protected branches here when applicable.
+- For a new working branch, prefer `feature/<version>-<description>` or `bugfix/<version>-<description>` when the project documents a version; otherwise use a descriptive suffix without inventing one.
+- The `sdlc-commit` skill may automatically push only to a validated, same-named remote `feature/*` or `bugfix/*` branch when OpenCode permissions permit it.
+- Never push to a protected destination, use force-push options (including `--force-with-lease`), or change command syntax to evade permission restrictions. Review staged changes before committing.
 
-1. **Keep `oldString` Ultra-Short (1-2 Lines Max):**
-   - NEVER pass full code blocks or multi-line paragraphs inside `oldString`.
-   - Your `oldString` must contain ONLY 1 to 2 lines of unique code to pinpoint the edit location.
-   - Example:
-     ```json
-     // BAD (Do NOT do this):
-     "oldString": "def calculate_total(items):\n    total = 0\n    for item in items:\n        total += item.price\n    return total"
+## Critical execution policy: Terminal & tool loops
 
-     // GOOD (Do this):
-     "oldString": "def calculate_total(items):"
-     ```
+### Strict command deduplication
 
-2. **Always Re-Read First:**
-   - Execute `read` on the target area immediately before calling an edit. Never edit from distant memory.
-   - Copy the exact characters directly from the most recent `read` output block.
+- Never execute the **exact same shell command twice in a row** without analyzing the previous result and a concrete reason for rerunning it.
+- If a command returns stdout or stderr, analyze that output before choosing the next action.
+- Re-run a failed command only after changing relevant flags, arguments, underlying files, environment, or conditions based on the observed result. A documented verification rerun after a correction is legitimate; blind repetition is not.
 
-3. **Fallback Procedure on Match Failure:**
-   - If you get "Could not find oldString in the file", STOP immediately.
-   - Re-read the file to check line numbers and whitespace.
-   - Retry using a single unique line as the `oldString` anchor.
+### Acknowledge output and state transitions
 
-4. **Disambiguate Duplicate Anchors:**
-   - If the target `oldString` line appears multiple times in the file (e.g., `return True` or `pass`), expand `oldString` to 2–3 lines *only* until it includes a completely unique structural element (like a specific variable name or function header) to ensure the edit lands in the correct location.
+After every shell command, assess:
 
-5. **Strict Indentation Mirroring:**
-   - When writing the `newString` replacement block, perfectly mirror the exact spaces or tabs observed in the preceding `read` output. Do not assume or alter the indentation level unless explicitly instructed to refactor it.
+- **Succeeded:** Proceed to the next logical step.
+- **Failed:** Diagnose and make a targeted correction or select an appropriate alternative.
+- **Hung/timed out:** Determine whether the process is still running; terminate or manage it safely before retrying. Do not assume that a timeout means the command finished.
+
+### Tool invocation rules
+
+- Never attempt to run `todowrite`, `subagent`, or `skill` as shell commands. They are OpenCode tools, not ordinary CLI executables.
+- Use the native `todowrite` tool for progress tracking when enabled; delegation uses `subagent`.
+- `opencode` may be a real CLI executable for documented CLI operations, but do not confuse CLI invocations with internal tool calls or use it to bypass permissions.
+- Do not assume an interactive session runner such as `tmux` is required unless the project's testing strategy specifies it.
+
+### Subagents and finite commands (OpenCode 2.7.0)
+
+- Keep dependent work sequential. Do not advance until a subagent has returned its verified final deliverable and all required finite commands have completed.
+- Do not rely on older fixed `<background-result>` message timing, a 120-second automatic background transition, or a mandatory one-subagent-per-turn mechanism. Follow the actual installed OpenCode runtime behavior.
+- Nested delegation is optional and bounded by the configured depth (target `2`); the delegating agent remains responsible for results.
+- Require explicit `STATUS: COMPLETE`, `STATUS: BLOCKED`, or `STATUS: FAILED` with evidence and next steps.
+- Code Mode shell calls default to ten minutes in OpenCode 2.7.0; use the testing strategy's documented timeout for longer finite suites. Do not use persistent execution for finite tests. Persistent development services must be managed and cleaned up as documented.
+- Limit unsuccessful targeted repair attempts to **three per work item** across subagents. Stop and request authorization for more attempts.
+
+## File edit policy: Match anchors & edits
+
+### Keep `oldString` short and unique
+
+- Prefer a **one- or two-line** unique anchor rather than a long code block or paragraph.
+- If a single line is duplicated, expand to **two or three lines only as needed** to identify a unique structural location.
+- Never apply an ambiguous replacement.
+
+### Always re-read first
+
+- Read the relevant target area immediately before editing.
+- Copy exact characters from the latest read output, including whitespace.
+- Preserve unrelated code, documentation, and user modifications.
+
+### On a match failure
+
+1. Stop rather than retrying the same edit blindly.
+2. Re-read the target file and inspect whitespace and surrounding context.
+3. Select a unique one-line anchor, expanding to two or three lines only if necessary.
+4. Retry the targeted edit and verify the resulting diff.
+
+### Mirror indentation
+
+Match existing tabs and spaces in replacement text. Change indentation only when the authorized task requires it.
+
+## Testing and safety boundaries
+
+- Follow `Testing Strategy.md` for test commands, directories, mocking, workflow consolidation, sandboxing, and test inventory updates.
+- Do not weaken assertions to make tests pass or change source code from the test-maintenance skill.
+- `sdlc-bug-create` may modify the bug tracker **only after explicit approval** of the proposed entry.
+- `sdlc-implement` may mark the matching `Plan.md` checkbox complete only after per-item verification succeeds.
+- Require approval for consequential actions outside the authorized workflow. Never circumvent OpenCode permission denials.
